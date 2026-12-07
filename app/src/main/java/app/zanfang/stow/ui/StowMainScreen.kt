@@ -1,0 +1,1622 @@
+package app.zanfang.stow.ui
+
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Widgets
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.zanfang.stow.BuildConfig
+import app.zanfang.stow.data.ImageImportPipeline
+import app.zanfang.stow.data.ItemKind
+import app.zanfang.stow.data.ItemStatus
+import app.zanfang.stow.data.MutationResult
+import app.zanfang.stow.data.PreferencesStore
+import app.zanfang.stow.data.RetentionPolicy
+import app.zanfang.stow.data.StagedImageResult
+import app.zanfang.stow.data.StoreHealth
+import app.zanfang.stow.data.StowItem
+import app.zanfang.stow.data.StowRepository
+import app.zanfang.stow.ui.components.LocalImagePreview
+import app.zanfang.stow.ui.components.StowComposerContent
+import app.zanfang.stow.ui.theme.LocalStowColors
+import app.zanfang.stow.util.ClipboardHelper
+import app.zanfang.stow.util.TimeFormatters
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+
+enum class MainTab { ACTIVE, ARCHIVE }
+
+data class PendingRouteCommand(
+    val id: Long = System.nanoTime(),
+    val action: String,
+    val itemId: String? = null
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StowMainScreen(
+    repository: StowRepository,
+    preferencesStore: PreferencesStore,
+    composerDraftViewModel: ComposerDraftViewModel,
+    pendingRoute: PendingRouteCommand?,
+    onRouteConsumed: (Long) -> Unit
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val colors = LocalStowColors.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val snapshot by repository.snapshot.collectAsState()
+    val defaultRetention by preferencesStore.defaultRetentionFlow
+        .collectAsState(initial = RetentionPolicy.HOURS_24)
+
+    var activeTab by rememberSaveable { mutableStateOf(MainTab.ACTIVE) }
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // 浮层与弹窗状态
+    var showComposerSheet by rememberSaveable { mutableStateOf(false) }
+    var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var detailItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    var fullScreenImageFileName by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteConfirmItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    var retentionEditItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    var textEditItemId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // 启动初始化 & 回到前台校正
+    LaunchedEffect(Unit) {
+        repository.reconcileExpiredItems()
+        nowMillis = System.currentTimeMillis()
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    repository.reconcileExpiredItems()
+                    nowMillis = System.currentTimeMillis()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 前台停留跨到期点调度：精准等待最早到期点后立即校正
+    LaunchedEffect(snapshot.items) {
+        val nextExpireAt = snapshot.items
+            .asSequence()
+            .filter { it.status == ItemStatus.ACTIVE && it.expiresAt != null }
+            .mapNotNull { it.expiresAt }
+            .minOrNull()
+        if (nextExpireAt != null) {
+            val wait = (nextExpireAt - System.currentTimeMillis()).coerceAtLeast(0L)
+            delay(wait + 150L)
+            repository.reconcileExpiredItems()
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+
+    // 每分钟刷新一次剩余时间文案
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+
+    // 消费来自微件或冷/热启动的路由指令（按命令 ID 精准确认，不阻塞等待 Snackbar）
+    LaunchedEffect(pendingRoute?.id) {
+        val cmd = pendingRoute ?: return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        val latest = repository.reconcileExpiredItems(now)
+        nowMillis = now
+        var invalidShortcutMessage: String? = null
+        when (cmd.action) {
+            MainRoute.ACTION_OPEN_COMPOSER -> {
+                activeTab = MainTab.ACTIVE
+                showComposerSheet = true
+            }
+            MainRoute.ACTION_OPEN_SHORTCUT -> {
+                activeTab = MainTab.ACTIVE
+                val targetId = cmd.itemId
+                val valid = latest.items.firstOrNull {
+                    it.id == targetId &&
+                        latest.widgetShortcutItemId == targetId &&
+                        it.status == ItemStatus.ACTIVE &&
+                        !it.isExpiredAt(now)
+                }
+                if (valid != null) {
+                    detailItemId = valid.id
+                } else {
+                    detailItemId = null
+                    invalidShortcutMessage = "该快捷条目已收走、到期或解绑，已回到待用列表"
+                }
+            }
+            else -> {
+                activeTab = MainTab.ACTIVE
+            }
+        }
+        onRouteConsumed(cmd.id)
+        if (invalidShortcutMessage != null) {
+            scope.launch {
+                snackbarHostState.showSnackbar(invalidShortcutMessage)
+            }
+        }
+    }
+
+    val query = searchQuery.trim().lowercase()
+    val filteredActive = remember(snapshot.items, query, nowMillis) {
+        snapshot.items
+            .filter { it.status == ItemStatus.ACTIVE && !it.isExpiredAt(nowMillis) }
+            .filter { item -> matchesQuery(item, query) }
+            .sortedWith(
+                compareByDescending<StowItem> { it.isPinned }
+                    .thenByDescending { it.createdAt }
+            )
+    }
+    val filteredArchive = remember(snapshot.items, query, nowMillis) {
+        snapshot.items
+            .filter { it.status != ItemStatus.ACTIVE || it.isExpiredAt(nowMillis) }
+            .filter { item -> matchesQuery(item, query) }
+            .sortedByDescending { it.completedAt ?: it.archivedAt ?: it.updatedAt }
+    }
+
+    fun copyItem(item: StowItem) {
+        val toCopy = item.copyableText() ?: return
+        val shouldShowFallbackMessage = ClipboardHelper.copyText(
+            context = context,
+            label = item.kind.label,
+            text = toCopy,
+            isSensitive = item.kind == ItemKind.PICKUP_CODE
+        )
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (shouldShowFallbackMessage) {
+            scope.launch {
+                snackbarHostState.showSnackbar("已复制")
+            }
+        }
+    }
+
+    fun completeItem(item: StowItem) {
+        scope.launch {
+            val res = repository.markCompleted(item.id)
+            when (res) {
+                is MutationResult.Success -> {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val snack = snackbarHostState.showSnackbar(
+                        message = "已收走",
+                        actionLabel = "撤销",
+                        duration = SnackbarDuration.Short
+                    )
+                    if (snack == SnackbarResult.ActionPerformed) {
+                        val undoRes = repository.undoComplete(item.id)
+                        if (undoRes is MutationResult.Success && undoRes.item?.status == ItemStatus.ARCHIVED) {
+                            snackbarHostState.showSnackbar("该条目已超过原期限，已留在已收走")
+                        }
+                    }
+                }
+                is MutationResult.Failure -> {
+                    snackbarHostState.showSnackbar(res.message)
+                }
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = colors.canvasBackground,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        floatingActionButton = {
+            if (activeTab == MainTab.ACTIVE && !snapshot.isReadOnly) {
+                ExtendedFloatingActionButton(
+                    onClick = { showComposerSheet = true },
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
+                    text = { Text("暂放", style = MaterialTheme.typography.titleMedium) }
+                )
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 16.dp)
+        ) {
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // 顶部栏
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "暂放",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 28.sp),
+                    color = colors.textPrimary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(
+                        onClick = {
+                            searchExpanded = !searchExpanded
+                            if (!searchExpanded) searchQuery = ""
+                        },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (searchExpanded) Icons.Outlined.Close else Icons.Outlined.Search,
+                            contentDescription = if (searchExpanded) "关闭搜索" else "搜索",
+                            tint = colors.textPrimary
+                        )
+                    }
+                    IconButton(
+                        onClick = { showSettingsSheet = true },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "设置与说明",
+                            tint = colors.textPrimary
+                        )
+                    }
+                }
+            }
+
+            // 只读损坏保护提示条
+            val health = snapshot.health
+            if (health is StoreHealth.CorruptedReadOnly) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.dangerContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = health.reason,
+                        color = colors.dangerTint,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+
+            // 搜索栏
+            if (searchExpanded) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("搜索取件码、车位、链接或备注…", color = colors.textSecondary) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "清空搜索")
+                            }
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = colors.cardBorder,
+                        focusedContainerColor = colors.cardSurface,
+                        unfocusedContainerColor = colors.cardSurface
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 双页切换 Pill
+            SegmentedTabBar(
+                activeTab = activeTab,
+                activeCount = filteredActive.size,
+                archiveCount = filteredArchive.size,
+                onSelect = { activeTab = it }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 主列表
+            val displayedItems = if (activeTab == MainTab.ACTIVE) filteredActive else filteredArchive
+            if (displayedItems.isEmpty()) {
+                EmptyStateView(
+                    tab = activeTab,
+                    hasSearchQuery = query.isNotEmpty(),
+                    onCreateClick = { showComposerSheet = true }
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(displayedItems, key = { it.id }) { item ->
+                        if (activeTab == MainTab.ACTIVE) {
+                            ActiveStowCard(
+                                item = item,
+                                isWidgetShortcut = snapshot.widgetShortcutItemId == item.id,
+                                nowMillis = nowMillis,
+                                attachmentFile = repository.attachmentFile(item.imageFileName),
+                                onOpenDetail = { detailItemId = item.id },
+                                onCopy = { copyItem(item) },
+                                onViewImage = { fullScreenImageFileName = item.imageFileName },
+                                onComplete = { completeItem(item) },
+                                onTogglePin = {
+                                    scope.launch {
+                                        val res = repository.togglePin(item.id)
+                                        if (res is MutationResult.Failure) {
+                                            snackbarHostState.showSnackbar(res.message)
+                                        }
+                                    }
+                                },
+                                onToggleWidgetShortcut = {
+                                    scope.launch {
+                                        val nextId = if (snapshot.widgetShortcutItemId == item.id) null else item.id
+                                        val res = repository.setWidgetShortcut(nextId)
+                                        when (res) {
+                                            is MutationResult.Success -> snackbarHostState.showSnackbar(
+                                                if (nextId != null) "已设为桌面微件快捷入口" else "已取消桌面微件快捷入口"
+                                            )
+                                            is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                                        }
+                                    }
+                                },
+                                onChangeRetention = { retentionEditItemId = item.id },
+                                onEditText = { textEditItemId = item.id },
+                                onRequestDelete = { deleteConfirmItemId = item.id }
+                            )
+                        } else {
+                            ArchiveStowCard(
+                                item = item,
+                                attachmentFile = repository.attachmentFile(item.imageFileName),
+                                onOpenDetail = { detailItemId = item.id },
+                                onViewImage = { fullScreenImageFileName = item.imageFileName },
+                                onRestore = {
+                                    scope.launch {
+                                        val res = repository.restoreToActive(item.id)
+                                        when (res) {
+                                            is MutationResult.Success -> snackbarHostState.showSnackbar("已恢复到待用并重新计时")
+                                            is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                                        }
+                                    }
+                                },
+                                onRequestDelete = { deleteConfirmItemId = item.id }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 新建暂放 BottomSheet（ViewModel 托管草稿，旋转不丢暂存图）
+    if (showComposerSheet) {
+        ComposerModalSheet(
+            draftViewModel = composerDraftViewModel,
+            defaultRetention = defaultRetention,
+            onDismiss = {
+                composerDraftViewModel.resetDraft(defaultRetention)
+                showComposerSheet = false
+            },
+            onSaved = {
+                composerDraftViewModel.resetDraft(defaultRetention)
+                showComposerSheet = false
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                scope.launch { snackbarHostState.showSnackbar("已存入待用") }
+            }
+        )
+    }
+
+    // 详情弹窗
+    val detailItem = detailItemId?.let { id -> snapshot.items.firstOrNull { it.id == id } }
+    if (detailItem != null) {
+        ItemDetailSheet(
+            item = detailItem,
+            isWidgetShortcut = snapshot.widgetShortcutItemId == detailItem.id,
+            nowMillis = nowMillis,
+            attachmentFile = repository.attachmentFile(detailItem.imageFileName),
+            onDismiss = { detailItemId = null },
+            onCopy = { copyItem(detailItem) },
+            onViewImage = {
+                detailItemId = null
+                fullScreenImageFileName = detailItem.imageFileName
+            },
+            onComplete = {
+                detailItemId = null
+                completeItem(detailItem)
+            },
+            onRestore = {
+                detailItemId = null
+                scope.launch {
+                    val res = repository.restoreToActive(detailItem.id)
+                    if (res is MutationResult.Success) {
+                        snackbarHostState.showSnackbar("已恢复到待用并重新计时")
+                    }
+                }
+            }
+        )
+    }
+
+    // 全屏查看大图 Dialog
+    val imageFile = fullScreenImageFileName?.let { repository.attachmentFile(it) }
+    if (fullScreenImageFileName != null) {
+        FullScreenImageDialog(
+            file = imageFile,
+            onDismiss = { fullScreenImageFileName = null }
+        )
+    }
+
+    // 修改期限弹窗
+    val retentionTarget = retentionEditItemId?.let { id -> snapshot.items.firstOrNull { it.id == id } }
+    if (retentionTarget != null) {
+        AlertDialog(
+            onDismissRequest = { retentionEditItemId = null },
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("修改自动收走期限") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RetentionPolicy.entries.forEach { policy ->
+                        val selected = retentionTarget.retention == policy
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else colors.subtleSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable {
+                                    val id = retentionTarget.id
+                                    retentionEditItemId = null
+                                    scope.launch {
+                                        val res = repository.updateRetention(id, policy)
+                                        if (res is MutationResult.Success) {
+                                            snackbarHostState.showSnackbar("期限已更新为：${policy.label}")
+                                        }
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(policy.label, color = colors.textPrimary)
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = "当前选中",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { retentionEditItemId = null }) { Text("关闭") }
+            }
+        )
+    }
+
+    // 编辑文本弹窗
+    val editTarget = textEditItemId?.let { id -> snapshot.items.firstOrNull { it.id == id } }
+    if (editTarget != null) {
+        EditItemTextDialog(
+            item = editTarget,
+            onDismiss = { textEditItemId = null },
+            onSave = { newText, useRaw ->
+                val id = editTarget.id
+                textEditItemId = null
+                scope.launch {
+                    val res = repository.updateItemText(id, newText, useRaw)
+                    if (res is MutationResult.Failure) {
+                        snackbarHostState.showSnackbar(res.message)
+                    }
+                }
+            }
+        )
+    }
+
+    // 永久删除二次确认
+    val deleteTarget = deleteConfirmItemId?.let { id -> snapshot.items.firstOrNull { it.id == id } }
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { deleteConfirmItemId = null },
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("永久删除这条暂放？") },
+            text = {
+                Text(
+                    text = if (deleteTarget.imageFileName != null) {
+                        "删除后无法恢复，关联的本地图片附件也会一并清理。"
+                    } else {
+                        "删除后无法恢复。"
+                    },
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val id = deleteTarget.id
+                        deleteConfirmItemId = null
+                        if (detailItemId == id) detailItemId = null
+                        scope.launch {
+                            val res = repository.deletePermanently(id)
+                            when (res) {
+                                is MutationResult.Success -> snackbarHostState.showSnackbar("已永久删除")
+                                is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.dangerTint,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("永久删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmItemId = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // 设置与说明 Sheet
+    if (showSettingsSheet) {
+        SettingsBottomSheet(
+            defaultRetention = defaultRetention,
+            onRetentionSelect = { policy ->
+                scope.launch { preferencesStore.setDefaultRetention(policy) }
+            },
+            onDismiss = { showSettingsSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun SegmentedTabBar(
+    activeTab: MainTab,
+    activeCount: Int,
+    archiveCount: Int,
+    onSelect: (MainTab) -> Unit
+) {
+    val colors = LocalStowColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.subtleSurface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(
+                MainTab.ACTIVE to "待用 ($activeCount)",
+                MainTab.ARCHIVE to "已收走 ($archiveCount)"
+            ).forEach { (tab, label) ->
+                val selected = activeTab == tab
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) colors.cardSurface else Color.Transparent,
+                    shadowElevation = if (selected) 1.dp else 0.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clickable { onSelect(tab) }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (selected) colors.textPrimary else colors.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveStowCard(
+    item: StowItem,
+    isWidgetShortcut: Boolean,
+    nowMillis: Long,
+    attachmentFile: File?,
+    onOpenDetail: () -> Unit,
+    onCopy: () -> Unit,
+    onViewImage: () -> Unit,
+    onComplete: () -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleWidgetShortcut: () -> Unit,
+    onChangeRetention: () -> Unit,
+    onEditText: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    val colors = LocalStowColors.current
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = colors.cardSurface,
+        border = BorderStroke(1.dp, colors.cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenDetail)
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 顶行：类型胶囊 + 剩余时间 + 标记 + 更多菜单
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                KindPill(kind = item.kind)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = TimeFormatters.formatRemaining(item.expiresAt, nowMillis),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (item.isPinned) {
+                    Icon(
+                        imageVector = Icons.Outlined.PushPin,
+                        contentDescription = "已置顶",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .size(16.dp)
+                    )
+                }
+                if (isWidgetShortcut) {
+                    Icon(
+                        imageVector = Icons.Outlined.Widgets,
+                        contentDescription = "桌面快捷入口",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .size(16.dp)
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "更多操作",
+                            tint = colors.textSecondary
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (item.isPinned) "取消置顶" else "置顶（不改期限）") },
+                            onClick = {
+                                menuExpanded = false
+                                onTogglePin()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isWidgetShortcut) "取消桌面快捷入口" else "设为桌面快捷入口") },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleWidgetShortcut()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("修改期限") },
+                            onClick = {
+                                menuExpanded = false
+                                onChangeRetention()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("编辑文本") },
+                            onClick = {
+                                menuExpanded = false
+                                onEditText()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("永久删除", color = colors.dangerTint) },
+                            onClick = {
+                                menuExpanded = false
+                                onRequestDelete()
+                            }
+                        )
+                    }
+                }
+            }
+
+            // 内容主体（大字模式下优先保住码值，绝不单行省略截断取件码/车位）
+            val showPrimary = !item.useRawTextAsCopyTarget && !item.primaryValue.isNullOrBlank()
+            when {
+                showPrimary && (item.kind == ItemKind.PICKUP_CODE || item.kind == ItemKind.PARKING) -> {
+                    Text(
+                        text = item.primaryValue!!,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = 26.sp,
+                            lineHeight = 34.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = colors.textPrimary
+                    )
+                    if (!item.secondaryHint.isNullOrBlank()) {
+                        Text(
+                            text = item.secondaryHint,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textSecondary
+                        )
+                    }
+                    if (item.rawText.isNotBlank() && item.rawText != item.primaryValue) {
+                        Text(
+                            text = item.rawText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                showPrimary && item.kind == ItemKind.LINK -> {
+                    Text(
+                        text = item.secondaryHint ?: "网页链接",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = item.primaryValue!!,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.linkTint,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                else -> {
+                    if (item.rawText.isNotBlank()) {
+                        Text(
+                            text = item.rawText,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.textPrimary,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // 图片缩略图（若有）
+            if (item.imageFileName != null) {
+                LocalImagePreview(
+                    file = attachmentFile,
+                    contentDescription = "暂放图片缩略图",
+                    maxEdgePx = 720,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(148.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onViewImage)
+                )
+            }
+
+            // 底部主操作区（>= 48dp）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val hasCopyable = item.copyableText() != null
+                if (hasCopyable) {
+                    Button(
+                        onClick = onCopy,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("复制", maxLines = 1)
+                    }
+                } else if (item.imageFileName != null) {
+                    Button(
+                        onClick = onViewImage,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Image,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("查看大图", maxLines = 1)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onComplete,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("收走", maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArchiveStowCard(
+    item: StowItem,
+    attachmentFile: File?,
+    onOpenDetail: () -> Unit,
+    onViewImage: () -> Unit,
+    onRestore: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    val colors = LocalStowColors.current
+    val statusLabel = if (item.status == ItemStatus.COMPLETED) "已完成" else "已到期归档"
+    val timeStamp = item.completedAt ?: item.archivedAt ?: item.updatedAt
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = colors.cardSurface,
+        border = BorderStroke(1.dp, colors.cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenDetail)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    KindPill(kind = item.kind)
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary
+                    )
+                }
+                Text(
+                    text = TimeFormatters.formatShortDateTime(timeStamp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary
+                )
+            }
+
+            val summary = item.copyableText() ?: "图片附件"
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.textPrimary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (item.imageFileName != null) {
+                LocalImagePreview(
+                    file = attachmentFile,
+                    contentDescription = "已归档图片缩略图",
+                    maxEdgePx = 600,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onViewImage)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onRestore,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Restore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("恢复待用")
+                }
+
+                OutlinedButton(
+                    onClick = onRequestDelete,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, colors.dangerTint.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.dangerTint),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("永久删除")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KindPill(kind: ItemKind) {
+    val colors = LocalStowColors.current
+    val (bg, fg) = when (kind) {
+        ItemKind.PICKUP_CODE -> colors.pickupContainer to colors.pickupTint
+        ItemKind.PARKING -> colors.parkingContainer to colors.parkingTint
+        ItemKind.LINK -> colors.linkContainer to colors.linkTint
+        ItemKind.IMAGE -> colors.imageContainer to colors.imageTint
+        ItemKind.NOTE -> colors.subtleSurface to colors.textSecondary
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = bg
+    ) {
+        Text(
+            text = kind.label,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun EmptyStateView(
+    tab: MainTab,
+    hasSearchQuery: Boolean,
+    onCreateClick: () -> Unit
+) {
+    val colors = LocalStowColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = 80.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 28.dp)
+        ) {
+            Text(
+                text = when {
+                    hasSearchQuery -> "没有找到匹配内容"
+                    tab == MainTab.ACTIVE -> "现在很清爽"
+                    else -> "还没有收走的条目"
+                },
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.textPrimary
+            )
+            Text(
+                text = when {
+                    hasSearchQuery -> "换个关键词试试，或清空搜索词"
+                    tab == MainTab.ACTIVE -> "取件码、车位号、临时链接或截图都可以先放这儿；也可从任意应用点「分享 → 存入暂放」。"
+                    else -> "用完点击「收走」或超过期限自动归档的条目都会安静留在这里，不会偷偷删掉。"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+            if (!hasSearchQuery && tab == MainTab.ACTIVE) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onCreateClick,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("记第一条暂放")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ComposerModalSheet(
+    draftViewModel: ComposerDraftViewModel,
+    defaultRetention: RetentionPolicy,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = LocalStowColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val draft by draftViewModel.state.collectAsState()
+
+    LaunchedEffect(defaultRetention) {
+        draftViewModel.applyDefaultRetentionIfUnset(defaultRetention)
+    }
+
+    val openDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) draftViewModel.importImageUri(uri)
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) draftViewModel.importImageUri(uri)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = colors.cardSurface,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            StowComposerContent(
+                title = "新建暂放",
+                text = draft.text,
+                onTextChange = draftViewModel::updateText,
+                retention = draft.retention,
+                onRetentionChange = draftViewModel::updateRetention,
+                useRawTextAsCopyTarget = draft.useRawTextAsCopyTarget,
+                onUseRawTextChange = draftViewModel::updateUseRawText,
+                stagedImageFile = draft.stagedImageFile,
+                isImportingImage = draft.isImportingImage,
+                isSaving = draft.isSaving,
+                errorMessage = draft.errorMessage,
+                showPasteButton = true,
+                onPasteClick = {
+                    draftViewModel.appendPastedText(ClipboardHelper.readPlainText(context))
+                },
+                showPickImageButton = true,
+                onPickImageClick = {
+                    try {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    } catch (_: ActivityNotFoundException) {
+                        openDocLauncher.launch(arrayOf("image/*"))
+                    }
+                },
+                onRemoveImageClick = draftViewModel::removeOrAbandonImage,
+                onDismiss = onDismiss,
+                onSaveClick = { draftViewModel.save(onSaved) },
+                saveEnabledOverride = draft.canSave
+            )
+
+            if (draft.imageImportFailed && draft.text.isNotBlank()) {
+                TextButton(
+                    onClick = draftViewModel::removeOrAbandonImage,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(bottom = 10.dp)
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("放弃图片，仅存文字")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ItemDetailSheet(
+    item: StowItem,
+    isWidgetShortcut: Boolean,
+    nowMillis: Long,
+    attachmentFile: File?,
+    onDismiss: () -> Unit,
+    onCopy: () -> Unit,
+    onViewImage: () -> Unit,
+    onComplete: () -> Unit,
+    onRestore: () -> Unit
+) {
+    val colors = LocalStowColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = colors.cardSurface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    KindPill(kind = item.kind)
+                    if (isWidgetShortcut) {
+                        Text(
+                            text = "桌面快捷入口",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Text(
+                    text = if (item.status == ItemStatus.ACTIVE) {
+                        TimeFormatters.formatRemaining(item.expiresAt, nowMillis)
+                    } else {
+                        TimeFormatters.formatShortDateTime(item.completedAt ?: item.archivedAt ?: item.updatedAt)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary
+                )
+            }
+
+            val copyable = item.copyableText()
+            if (!copyable.isNullOrBlank()) {
+                Text(
+                    text = if (!item.useRawTextAsCopyTarget && !item.primaryValue.isNullOrBlank()) {
+                        "一键复制值"
+                    } else {
+                        "内容"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary
+                )
+                Text(
+                    text = copyable,
+                    style = if (item.kind == ItemKind.PICKUP_CODE || item.kind == ItemKind.PARKING) {
+                        MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = 26.sp,
+                            lineHeight = 34.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        )
+                    } else {
+                        MaterialTheme.typography.bodyLarge
+                    },
+                    color = colors.textPrimary
+                )
+            }
+
+            if (item.rawText.isNotBlank() && item.rawText != copyable) {
+                Text(
+                    text = "完整原文",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.subtleSurface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = item.rawText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+
+            if (item.imageFileName != null) {
+                LocalImagePreview(
+                    file = attachmentFile,
+                    contentDescription = "暂放图片",
+                    maxEdgePx = 1024,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(200.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onViewImage)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!copyable.isNullOrBlank()) {
+                    Button(
+                        onClick = onCopy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("复制")
+                    }
+                }
+                if (item.status == ItemStatus.ACTIVE) {
+                    OutlinedButton(
+                        onClick = onComplete,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("收走")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onRestore,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("恢复待用")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenImageDialog(
+    file: File?,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable(onClick = onDismiss)
+        ) {
+            LocalImagePreview(
+                file = file,
+                contentDescription = "查看大图",
+                maxEdgePx = 2048,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color.Black.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 44.dp, end = 16.dp)
+                    .size(48.dp)
+                    .clickable(onClick = onDismiss)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "关闭大图",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditItemTextDialog(
+    item: StowItem,
+    onDismiss: () -> Unit,
+    onSave: (String, Boolean) -> Unit
+) {
+    var text by rememberSaveable(item.id) { mutableStateOf(item.rawText) }
+    var useRaw by rememberSaveable(item.id) { mutableStateOf(item.useRawTextAsCopyTarget) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("编辑文本") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    minLines = 3,
+                    maxLines = 6,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(
+                    onClick = { useRaw = !useRaw },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(if (useRaw) "当前：按原文复制（点此改用智能提取）" else "当前：智能提取复制（点此改按原文）")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(text, useRaw) },
+                enabled = text.isNotBlank() || item.imageFileName != null
+            ) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsBottomSheet(
+    defaultRetention: RetentionPolicy,
+    onRetentionSelect: (RetentionPolicy) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalStowColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = colors.cardSurface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "设置与隐私说明",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.textPrimary
+            )
+
+            Text(
+                text = "默认自动收走期限",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textSecondary
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RetentionPolicy.entries.forEach { policy ->
+                    val selected = defaultRetention == policy
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else colors.subtleSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { onRetentionSelect(policy) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(policy.label, color = colors.textPrimary)
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = "已选中",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.subtleSurface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "纯离线本地承诺",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "• 不申请联网权限（零 INTERNET），不上传任何数据。\n" +
+                            "• 不监听剪贴板、不读短信、不读其他应用通知。\n" +
+                            "• 已显式排除系统云备份与设备迁移；到期自动归档而不偷偷删除，仅当你点击「永久删除」时彻底清理。\n" +
+                            "• 支持从任意应用点「分享 → 存入暂放」，也支持在桌面添加「暂放快捷卡」4×2 微件。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                    Text(
+                        text = "暂放 Stow v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun matchesQuery(item: StowItem, lowerQuery: String): Boolean {
+    if (lowerQuery.isEmpty()) return true
+    return item.rawText.lowercase().contains(lowerQuery) ||
+        (item.primaryValue?.lowercase()?.contains(lowerQuery) == true) ||
+        (item.secondaryHint?.lowercase()?.contains(lowerQuery) == true) ||
+        item.kind.label.contains(lowerQuery)
+}

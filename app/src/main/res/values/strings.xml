@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">暂放</string>
+    <string name="share_target_label">存入暂放</string>
+    <string name="widget_label">暂放快捷卡</string>
+    <string name="widget_description">快速打开待用列表、新建暂放，或直达你指定的快捷入口（不暴露正文）</string>
+    <string name="widget_action_open">打开待用</string>
+    <string name="widget_action_new">新建暂放</string>
+    <string name="widget_shortcut_empty">未指定快捷入口 · 可在条目菜单中设定</string>
+</resources>
