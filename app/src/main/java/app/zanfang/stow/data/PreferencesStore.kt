@@ -9,7 +9,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.stowPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
+internal val Context.stowPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "stow_user_prefs"
 )
 

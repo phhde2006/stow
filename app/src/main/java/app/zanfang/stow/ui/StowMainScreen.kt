@@ -95,6 +95,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.zanfang.stow.BuildConfig
+import app.zanfang.stow.data.AppLockConfig
+import app.zanfang.stow.data.AppLockStore
 import app.zanfang.stow.data.ImageImportPipeline
 import app.zanfang.stow.data.ItemKind
 import app.zanfang.stow.data.ItemStatus
@@ -128,9 +130,15 @@ data class PendingRouteCommand(
 fun StowMainScreen(
     repository: StowRepository,
     preferencesStore: PreferencesStore,
+    appLockStore: AppLockStore,
+    lockConfig: AppLockConfig,
     composerDraftViewModel: ComposerDraftViewModel,
     pendingRoute: PendingRouteCommand?,
-    onRouteConsumed: (Long) -> Unit
+    onRouteConsumed: (Long) -> Unit,
+    onLockNow: () -> Unit,
+    onLockEnabledInSession: () -> Unit,
+    pendingPasswordResetNotice: Boolean,
+    onPasswordResetNoticeConsumed: () -> Unit
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -151,11 +159,22 @@ fun StowMainScreen(
     // 浮层与弹窗状态
     var showComposerSheet by rememberSaveable { mutableStateOf(false) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showSetupLockSheet by rememberSaveable { mutableStateOf(false) }
+    var showChangePasswordSheet by rememberSaveable { mutableStateOf(false) }
+    var showChangeQuestionsSheet by rememberSaveable { mutableStateOf(false) }
+    var showDisableLockDialog by rememberSaveable { mutableStateOf(false) }
     var detailItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var fullScreenImageFileName by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteConfirmItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var retentionEditItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var textEditItemId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(pendingPasswordResetNotice) {
+        if (pendingPasswordResetNotice) {
+            onPasswordResetNoticeConsumed()
+            snackbarHostState.showSnackbar("密码已重置")
+        }
+    }
 
     // 启动初始化 & 回到前台校正
     LaunchedEffect(Unit) {
@@ -667,10 +686,79 @@ fun StowMainScreen(
     if (showSettingsSheet) {
         SettingsBottomSheet(
             defaultRetention = defaultRetention,
+            isLockEnabled = lockConfig.isValidConfigured,
             onRetentionSelect = { policy ->
                 scope.launch { preferencesStore.setDefaultRetention(policy) }
             },
+            onSetupLock = {
+                showSettingsSheet = false
+                showSetupLockSheet = true
+            },
+            onChangePassword = {
+                showSettingsSheet = false
+                showChangePasswordSheet = true
+            },
+            onChangeSecurityQuestions = {
+                showSettingsSheet = false
+                showChangeQuestionsSheet = true
+            },
+            onLockNow = {
+                showSettingsSheet = false
+                onLockNow()
+            },
+            onDisableLock = {
+                showSettingsSheet = false
+                showDisableLockDialog = true
+            },
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showSetupLockSheet) {
+        SetupAppLockSheet(
+            appLockStore = appLockStore,
+            onDismiss = { showSetupLockSheet = false },
+            onCompleted = {
+                onLockEnabledInSession()
+                showSetupLockSheet = false
+                scope.launch { snackbarHostState.showSnackbar("应用锁和密保已开启") }
+            }
+        )
+    }
+
+    if (showChangePasswordSheet && lockConfig.isValidConfigured) {
+        ChangePasswordSheet(
+            config = lockConfig,
+            appLockStore = appLockStore,
+            onDismiss = { showChangePasswordSheet = false },
+            onCompleted = {
+                showChangePasswordSheet = false
+                scope.launch { snackbarHostState.showSnackbar("密码已更新") }
+            }
+        )
+    }
+
+    if (showChangeQuestionsSheet && lockConfig.isValidConfigured) {
+        ChangeSecurityQuestionsSheet(
+            config = lockConfig,
+            appLockStore = appLockStore,
+            onDismiss = { showChangeQuestionsSheet = false },
+            onCompleted = {
+                showChangeQuestionsSheet = false
+                scope.launch { snackbarHostState.showSnackbar("密保问题已更新") }
+            }
+        )
+    }
+
+    if (showDisableLockDialog && lockConfig.isValidConfigured) {
+        DisableAppLockDialog(
+            config = lockConfig,
+            appLockStore = appLockStore,
+            onDismiss = { showDisableLockDialog = false },
+            onDisabled = {
+                showDisableLockDialog = false
+                scope.launch { snackbarHostState.showSnackbar("应用锁已关闭") }
+            }
         )
     }
 }
@@ -1521,7 +1609,13 @@ private fun EditItemTextDialog(
 @Composable
 private fun SettingsBottomSheet(
     defaultRetention: RetentionPolicy,
+    isLockEnabled: Boolean,
     onRetentionSelect: (RetentionPolicy) -> Unit,
+    onSetupLock: () -> Unit,
+    onChangePassword: () -> Unit,
+    onChangeSecurityQuestions: () -> Unit,
+    onLockNow: () -> Unit,
+    onDisableLock: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = LocalStowColors.current
@@ -1537,6 +1631,7 @@ private fun SettingsBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -1546,6 +1641,108 @@ private fun SettingsBottomSheet(
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.textPrimary
             )
+
+            // 应用锁与密保区块
+            Text(
+                text = "应用锁与密保",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textSecondary
+            )
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.subtleSurface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isLockEnabled) "应用锁已开启" else "应用锁未开启",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = if (isLockEnabled) {
+                                    "已设置密码和 3 个密保问题，切出应用后会自动锁定。"
+                                } else {
+                                    "可设置密码保护内容，并配置 3 个密保问题用于忘记密码时重置。"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+
+                    if (!isLockEnabled) {
+                        Button(
+                            onClick = onSetupLock,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("设置密码与密保")
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onChangePassword,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("改密码")
+                            }
+                            OutlinedButton(
+                                onClick = onChangeSecurityQuestions,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("改密保")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onLockNow,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("立即锁定")
+                            }
+                            OutlinedButton(
+                                onClick = onDisableLock,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, colors.dangerTint.copy(alpha = 0.45f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.dangerTint),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("关闭应用锁")
+                            }
+                        }
+                    }
+                }
+            }
 
             Text(
                 text = "默认保留时间",
