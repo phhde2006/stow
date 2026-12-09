@@ -117,7 +117,7 @@ class StowAppWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_btn_new, newPending)
 
             val shortcutLabel = if (shortcutItem != null) {
-                "快捷入口 · ${shortcutItem.kind.label}（点击查看）"
+                "已固定 · ${shortcutItem.kind.label}（点此查看）"
             } else {
                 context.getString(R.string.widget_shortcut_empty)
             }

@@ -29,7 +29,7 @@
             android:id="@+id/widget_subtitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="离线隐私"
+            android:text="仅存本机"
             android:textColor="@color/widget_text_secondary"
             android:textSize="12sp" />
     </LinearLayout>

@@ -9,7 +9,7 @@ object TimeFormatters {
     fun formatRemaining(expiresAt: Long?, nowMillis: Long): String {
         if (expiresAt == null) return "一直保留"
         val diff = expiresAt - nowMillis
-        if (diff <= 0L) return "即将归档"
+        if (diff <= 0L) return "马上到期"
         val totalMinutes = (diff + 59_999L) / 60_000L
         return when {
             totalMinutes < 60L -> "剩 ${totalMinutes} 分钟"

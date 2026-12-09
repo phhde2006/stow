@@ -223,7 +223,7 @@ fun StowMainScreen(
                     detailItemId = valid.id
                 } else {
                     detailItemId = null
-                    invalidShortcutMessage = "该快捷条目已收走、到期或解绑，已回到待用列表"
+                    invalidShortcutMessage = "这条快捷内容已经收走或过期了"
                 }
             }
             else -> {
@@ -285,7 +285,7 @@ fun StowMainScreen(
                     if (snack == SnackbarResult.ActionPerformed) {
                         val undoRes = repository.undoComplete(item.id)
                         if (undoRes is MutationResult.Success && undoRes.item?.status == ItemStatus.ARCHIVED) {
-                            snackbarHostState.showSnackbar("该条目已超过原期限，已留在已收走")
+                            snackbarHostState.showSnackbar("这条已经过期了，继续留在「已收走」")
                         }
                     }
                 }
@@ -352,7 +352,7 @@ fun StowMainScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Settings,
-                            contentDescription = "设置与说明",
+                            contentDescription = "设置",
                             tint = colors.textPrimary
                         )
                     }
@@ -383,7 +383,7 @@ fun StowMainScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("搜索取件码、车位、链接或备注…", color = colors.textSecondary) },
+                    placeholder = { Text("搜取件码、车位、链接或备注…", color = colors.textSecondary) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     trailingIcon = {
@@ -454,7 +454,7 @@ fun StowMainScreen(
                                         val res = repository.setWidgetShortcut(nextId)
                                         when (res) {
                                             is MutationResult.Success -> snackbarHostState.showSnackbar(
-                                                if (nextId != null) "已设为桌面微件快捷入口" else "已取消桌面微件快捷入口"
+                                                if (nextId != null) "已放到桌面卡片" else "已从桌面卡片移除"
                                             )
                                             is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
                                         }
@@ -474,7 +474,7 @@ fun StowMainScreen(
                                     scope.launch {
                                         val res = repository.restoreToActive(item.id)
                                         when (res) {
-                                            is MutationResult.Success -> snackbarHostState.showSnackbar("已恢复到待用并重新计时")
+                                            is MutationResult.Success -> snackbarHostState.showSnackbar("已放回待用，重新开始计时")
                                             is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
                                         }
                                     }
@@ -501,7 +501,7 @@ fun StowMainScreen(
                 composerDraftViewModel.resetDraft(defaultRetention)
                 showComposerSheet = false
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                scope.launch { snackbarHostState.showSnackbar("已存入待用") }
+                scope.launch { snackbarHostState.showSnackbar("已放入待用") }
             }
         )
     }
@@ -529,7 +529,7 @@ fun StowMainScreen(
                 scope.launch {
                     val res = repository.restoreToActive(detailItem.id)
                     if (res is MutationResult.Success) {
-                        snackbarHostState.showSnackbar("已恢复到待用并重新计时")
+                        snackbarHostState.showSnackbar("已放回待用，重新开始计时")
                     }
                 }
             }
@@ -551,7 +551,7 @@ fun StowMainScreen(
         AlertDialog(
             onDismissRequest = { retentionEditItemId = null },
             shape = RoundedCornerShape(24.dp),
-            title = { Text("修改自动收走期限") },
+            title = { Text("保留时间") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     RetentionPolicy.entries.forEach { policy ->
@@ -568,7 +568,9 @@ fun StowMainScreen(
                                     scope.launch {
                                         val res = repository.updateRetention(id, policy)
                                         if (res is MutationResult.Success) {
-                                            snackbarHostState.showSnackbar("期限已更新为：${policy.label}")
+                                            snackbarHostState.showSnackbar(
+                                                if (policy == RetentionPolicy.KEEP) "已改为一直保留" else "已改为保留 ${policy.label}"
+                                            )
                                         }
                                     }
                                 }
@@ -622,13 +624,13 @@ fun StowMainScreen(
         AlertDialog(
             onDismissRequest = { deleteConfirmItemId = null },
             shape = RoundedCornerShape(24.dp),
-            title = { Text("永久删除这条暂放？") },
+            title = { Text("彻底删除这条记录？") },
             text = {
                 Text(
                     text = if (deleteTarget.imageFileName != null) {
-                        "删除后无法恢复，关联的本地图片附件也会一并清理。"
+                        "删掉就找不回来了，里面的图片也会一起清掉。"
                     } else {
-                        "删除后无法恢复。"
+                        "删掉就找不回来了。"
                     },
                     color = colors.textSecondary
                 )
@@ -642,7 +644,7 @@ fun StowMainScreen(
                         scope.launch {
                             val res = repository.deletePermanently(id)
                             when (res) {
-                                is MutationResult.Success -> snackbarHostState.showSnackbar("已永久删除")
+                                is MutationResult.Success -> snackbarHostState.showSnackbar("已删除")
                                 is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
                             }
                         }
@@ -652,7 +654,7 @@ fun StowMainScreen(
                         contentColor = Color.White
                     )
                 ) {
-                    Text("永久删除")
+                    Text("删除")
                 }
             },
             dismissButton = {
@@ -801,35 +803,35 @@ private fun ActiveStowCard(
                         onDismissRequest = { menuExpanded = false }
                     ) {
                         DropdownMenuItem(
-                            text = { Text(if (item.isPinned) "取消置顶" else "置顶（不改期限）") },
+                            text = { Text(if (item.isPinned) "取消置顶" else "置顶") },
                             onClick = {
                                 menuExpanded = false
                                 onTogglePin()
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text(if (isWidgetShortcut) "取消桌面快捷入口" else "设为桌面快捷入口") },
+                            text = { Text(if (isWidgetShortcut) "移出桌面卡片" else "放到桌面卡片") },
                             onClick = {
                                 menuExpanded = false
                                 onToggleWidgetShortcut()
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("修改期限") },
+                            text = { Text("改保留时间") },
                             onClick = {
                                 menuExpanded = false
                                 onChangeRetention()
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("编辑文本") },
+                            text = { Text("编辑内容") },
                             onClick = {
                                 menuExpanded = false
                                 onEditText()
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("永久删除", color = colors.dangerTint) },
+                            text = { Text("彻底删除", color = colors.dangerTint) },
                             onClick = {
                                 menuExpanded = false
                                 onRequestDelete()
@@ -997,7 +999,7 @@ private fun ArchiveStowCard(
     onRequestDelete: () -> Unit
 ) {
     val colors = LocalStowColors.current
-    val statusLabel = if (item.status == ItemStatus.COMPLETED) "已完成" else "已到期归档"
+    val statusLabel = if (item.status == ItemStatus.COMPLETED) "手动收走" else "到期收走"
     val timeStamp = item.completedAt ?: item.archivedAt ?: item.updatedAt
 
     Surface(
@@ -1094,7 +1096,7 @@ private fun ArchiveStowCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("永久删除")
+                    Text("彻底删除")
                 }
             }
         }
@@ -1144,18 +1146,18 @@ private fun EmptyStateView(
         ) {
             Text(
                 text = when {
-                    hasSearchQuery -> "没有找到匹配内容"
-                    tab == MainTab.ACTIVE -> "现在很清爽"
-                    else -> "还没有收走的条目"
+                    hasSearchQuery -> "没找到相关内容"
+                    tab == MainTab.ACTIVE -> "还没有待用内容"
+                    else -> "还没有收走的内容"
                 },
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.textPrimary
             )
             Text(
                 text = when {
-                    hasSearchQuery -> "换个关键词试试，或清空搜索词"
-                    tab == MainTab.ACTIVE -> "取件码、车位号、临时链接或截图都可以先放这儿；也可从任意应用点「分享 → 存入暂放」。"
-                    else -> "用完点击「收走」或超过期限自动归档的条目都会安静留在这里，不会偷偷删掉。"
+                    hasSearchQuery -> "换个词搜搜看"
+                    tab == MainTab.ACTIVE -> "取件码、车位号、临时链接或截图，用完就丢的东西可以先放这。其他应用里也能点「分享」直接存进来。"
+                    else -> "手动收走或到期的记录都会留在这，不会自动删掉。"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary
@@ -1167,7 +1169,7 @@ private fun EmptyStateView(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("记第一条暂放")
+                    Text("新建一条")
                 }
             }
         }
@@ -1256,7 +1258,7 @@ private fun ComposerModalSheet(
                         .padding(bottom = 10.dp)
                         .heightIn(min = 48.dp)
                 ) {
-                    Text("放弃图片，仅存文字")
+                    Text("不存图片，只存文字")
                 }
             }
         }
@@ -1306,7 +1308,7 @@ private fun ItemDetailSheet(
                     KindPill(kind = item.kind)
                     if (isWidgetShortcut) {
                         Text(
-                            text = "桌面快捷入口",
+                            text = "桌面卡片",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -1327,7 +1329,7 @@ private fun ItemDetailSheet(
             if (!copyable.isNullOrBlank()) {
                 Text(
                     text = if (!item.useRawTextAsCopyTarget && !item.primaryValue.isNullOrBlank()) {
-                        "一键复制值"
+                        "复制内容"
                     } else {
                         "内容"
                     },
@@ -1352,7 +1354,7 @@ private fun ItemDetailSheet(
 
             if (item.rawText.isNotBlank() && item.rawText != copyable) {
                 Text(
-                    text = "完整原文",
+                    text = "原文",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textSecondary
                 )
@@ -1482,7 +1484,7 @@ private fun EditItemTextDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("编辑文本") },
+        title = { Text("编辑内容") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -1497,7 +1499,7 @@ private fun EditItemTextDialog(
                     onClick = { useRaw = !useRaw },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text(if (useRaw) "当前：按原文复制（点此改用智能提取）" else "当前：智能提取复制（点此改按原文）")
+                    Text(if (useRaw) "当前按原文复制 · 点此改用自动提取" else "当前复制提取结果 · 点此改按原文")
                 }
             }
         },
@@ -1540,13 +1542,13 @@ private fun SettingsBottomSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "设置与隐私说明",
+                text = "设置",
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.textPrimary
             )
 
             Text(
-                text = "默认自动收走期限",
+                text = "默认保留时间",
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.textSecondary
             )
@@ -1590,15 +1592,15 @@ private fun SettingsBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "纯离线本地承诺",
+                        text = "关于隐私与存储",
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "• 不申请联网权限（零 INTERNET），不上传任何数据。\n" +
-                            "• 不监听剪贴板、不读短信、不读其他应用通知。\n" +
-                            "• 已显式排除系统云备份与设备迁移；到期自动归档而不偷偷删除，仅当你点击「永久删除」时彻底清理。\n" +
-                            "• 支持从任意应用点「分享 → 存入暂放」，也支持在桌面添加「暂放快捷卡」4×2 微件。",
+                        text = "这个应用没有联网权限，所有内容只存在本机，也不参与系统云备份。\n" +
+                            "不会后台读你的剪贴板、短信或其他应用通知。\n" +
+                            "到期的条目会自动移进「已收走」，不会悄悄删掉，只有你手动删除时才会清掉。\n" +
+                            "平时在其他应用里点「分享 → 存入暂放」就能快速存进来，也可以在桌面添加 4×2 快捷卡片。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary
                     )

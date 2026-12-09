@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 set "ADB="
-set "APK=%~dp0release\暂放-Stow-v1.0.0-release.apk"
+set "APK=%~dp0release\暂放-Stow-v1.0.1-release.apk"
 
 if not exist "%APK%" (
     echo [错误] 未找到安装包：%APK%
@@ -33,7 +33,7 @@ if errorlevel 1 (
     exit /b 1
 )
 echo.
-echo 正在安装「暂放 Stow v1.0.0」到手机...
+echo 正在安装「暂放 Stow v1.0.1」到手机...
 "%ADB%" install -r "%APK%"
 if errorlevel 1 (
     echo.

@@ -132,7 +132,7 @@ class ShareReceiverActivity : ComponentActivity() {
                                         .padding(bottom = 10.dp)
                                         .heightIn(min = 48.dp)
                                 ) {
-                                    Text("放弃图片，仅存文字")
+                                    Text("不存图片，只存文字")
                                 }
                             }
                         }
@@ -144,7 +144,7 @@ class ShareReceiverActivity : ComponentActivity() {
 
     private fun parseIncomingIntent(intent: Intent?): IncomingShare {
         if (intent == null || intent.action != Intent.ACTION_SEND) {
-            return IncomingShare("", null, "仅支持接收单条文本或单张图片的分享")
+            return IncomingShare("", null, "一次只能存一段文字或一张图")
         }
 
         val subject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()?.trim()
@@ -181,19 +181,19 @@ class ShareReceiverActivity : ComponentActivity() {
         }
 
         if (uris.size > 1) {
-            return IncomingShare(sharedText, null, "暂放仅支持单张图片，不支持一次分享多张图片")
+            return IncomingShare(sharedText, null, "一次只能存一张图片")
         }
 
         val imageUri = uris.firstOrNull()
         val mime = intent.type.orEmpty()
         if (imageUri != null && imageUri.scheme != "content") {
-            return IncomingShare(sharedText, null, "来源图片地址不受支持，请改用应用内相册选择")
+            return IncomingShare(sharedText, null, "这张图没法直接读进来，请在应用里从相册选")
         }
         if (mime.startsWith("image/") && imageUri == null) {
-            return IncomingShare(sharedText, null, "未读取到分享的图片，请重试或改在应用内添加")
+            return IncomingShare(sharedText, null, "没读到分享的图片，重试一下或在应用里添加")
         }
         if (sharedText.isEmpty() && imageUri == null) {
-            return IncomingShare("", null, "未读取到可保存的内容")
+            return IncomingShare("", null, "没读到可以保存的内容")
         }
         return IncomingShare(sharedText, imageUri, null)
     }

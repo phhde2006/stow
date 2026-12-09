@@ -100,7 +100,7 @@ class ComposerDraftViewModel(application: Application) : AndroidViewModel(applic
 
     fun appendPastedText(pasted: String?) {
         if (pasted.isNullOrBlank()) {
-            _state.update { it.copy(errorMessage = "剪贴板里没有可粘贴的文字") }
+            _state.update { it.copy(errorMessage = "剪贴板里没有文字") }
             return
         }
         _state.update { cur ->
@@ -181,7 +181,7 @@ class ComposerDraftViewModel(application: Application) : AndroidViewModel(applic
             _state.update {
                 it.copy(
                     imageImportFailed = true,
-                    errorMessage = "暂存图片已失效，请重新选择图片或点击“放弃图片，仅存文字”"
+                    errorMessage = "图片缓存失效了，请重选一张，或点下方只存文字"
                 )
             }
             return

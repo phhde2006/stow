@@ -140,7 +140,7 @@ fun StowComposerContent(
                 onValueChange = onTextChange,
                 placeholder = {
                     Text(
-                        text = "输入取件码、车位号、链接或临时备忘…",
+                        text = "取件码、车位、链接，或者随便记一句…",
                         color = colors.textSecondary
                     )
                 },
@@ -215,7 +215,7 @@ fun StowComposerContent(
                             strokeWidth = 2.dp
                         )
                         Text(
-                            text = "正在安全处理图片并移除元数据…",
+                            text = "正在处理图片…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary
                         )
@@ -277,7 +277,7 @@ fun StowComposerContent(
                         ) {
                             Text(
                                 text = if (useRawTextAsCopyTarget) {
-                                    "已切为按原文复制"
+                                    "按原文复制"
                                 } else {
                                     "识别为${extraction.kind.label}"
                                 },
@@ -289,7 +289,7 @@ fun StowComposerContent(
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Text(
-                                    text = if (useRawTextAsCopyTarget) "改用识别值" else "按原文保存",
+                                    text = if (useRawTextAsCopyTarget) "只复制提取结果" else "改按原文",
                                     style = MaterialTheme.typography.labelLarge
                                 )
                             }
@@ -308,7 +308,7 @@ fun StowComposerContent(
             // 保质期选择
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "自动收走期限",
+                    text = "保留时间",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textSecondary
                 )
