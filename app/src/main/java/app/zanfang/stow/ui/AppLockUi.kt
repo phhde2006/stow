@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -83,12 +84,12 @@ private enum class LockGateMode {
 }
 
 /**
- * 全屏应用锁界面：
+ * 加密暂放区解锁卡片（嵌入在「加密区」Tab 内）：
  * - 支持密码解锁；
  * - 支持「忘记密码」后回答 3 个密保问题重置密码。
  */
 @Composable
-fun AppLockGateScreen(
+fun VaultUnlockCard(
     config: AppLockConfig,
     appLockStore: AppLockStore,
     onUnlocked: () -> Unit,
@@ -193,12 +194,10 @@ fun AppLockGateScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvasBackground)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 28.dp),
-        contentAlignment = Alignment.Center
+            .padding(top = 24.dp, bottom = 24.dp),
+        contentAlignment = Alignment.TopCenter
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -231,7 +230,7 @@ fun AppLockGateScreen(
                     Column {
                         Text(
                             text = when (mode) {
-                                LockGateMode.UNLOCK -> "暂放已锁定"
+                                LockGateMode.UNLOCK -> "加密暂放区已锁定"
                                 LockGateMode.RESET_VERIFY_QUESTIONS -> "验证密保问题"
                                 LockGateMode.RESET_NEW_PASSWORD -> "重设密码"
                             },
@@ -240,7 +239,7 @@ fun AppLockGateScreen(
                         )
                         Text(
                             text = when (mode) {
-                                LockGateMode.UNLOCK -> "输入密码继续查看"
+                                LockGateMode.UNLOCK -> "输入密码才能访问、添加或删除内容"
                                 LockGateMode.RESET_VERIFY_QUESTIONS -> "答对全部 3 个密保问题即可重设密码"
                                 LockGateMode.RESET_NEW_PASSWORD -> "密保已通过，请设置新密码"
                             },
@@ -431,11 +430,7 @@ fun SetupAppLockSheet(
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
 
     val questions = remember {
-        mutableStateListOf(
-            PRESET_SECURITY_QUESTIONS[0],
-            PRESET_SECURITY_QUESTIONS[1],
-            PRESET_SECURITY_QUESTIONS[2]
-        )
+        mutableStateListOf("", "", "")
     }
     val answers = remember { mutableStateListOf("", "", "") }
 
@@ -459,15 +454,15 @@ fun SetupAppLockSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = if (step == 1) "设置应用密码（1/2）" else "设置 3 个密保问题（2/2）",
+                text = if (step == 1) "设置加密区密码（1/2）" else "设置 3 个密保问题（2/2）",
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.textPrimary
             )
             Text(
                 text = if (step == 1) {
-                    "开启后每次重新打开应用都需要输入密码。"
+                    "开启后，访问、添加或删除加密暂放区的内容都需要先输入密码；打开软件本身不需要密码。"
                 } else {
-                    "忘记密码时，答对这 3 个问题就能重设密码。可以直接用推荐问题，也可以自己改写。"
+                    "忘记密码时，答对这 3 个问题就能重设密码。可以直接自己写问题，也可以点「选推荐问题」快速填入。"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary
@@ -853,12 +848,14 @@ fun ChangeSecurityQuestionsSheet(
 }
 
 /**
- * 关闭应用锁二次确认（需验证当前密码）。
+ * 关闭加密暂放区二次确认（需验证当前密码，并清理加密内容）。
  */
 @Composable
 fun DisableAppLockDialog(
     config: AppLockConfig,
+    encryptedItemCount: Int,
     appLockStore: AppLockStore,
+    onClearEncryptedItems: suspend () -> Boolean,
     onDismiss: () -> Unit,
     onDisabled: () -> Unit
 ) {
@@ -872,11 +869,15 @@ fun DisableAppLockDialog(
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
         shape = RoundedCornerShape(24.dp),
-        title = { Text("关闭应用锁？") },
+        title = { Text("关闭加密暂放区？") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "关闭后会清除当前密码和密保问题，下次打开应用不再需要解锁。",
+                    text = if (encryptedItemCount > 0) {
+                        "关闭后会清除密码、密保问题，加密暂放区里的 $encryptedItemCount 条内容也会一并删除，无法恢复。"
+                    } else {
+                        "关闭后会清除密码和密保问题。"
+                    },
                     color = colors.textSecondary
                 )
                 if (!errorMessage.isNullOrBlank()) {
@@ -909,6 +910,12 @@ fun DisableAppLockDialog(
                             errorMessage = "当前密码不对"
                             return@launch
                         }
+                        val cleared = onClearEncryptedItems()
+                        if (!cleared) {
+                            isBusy = false
+                            errorMessage = "清理加密内容失败，请重试"
+                            return@launch
+                        }
                         runCatching {
                             appLockStore.disableLock()
                         }.onSuccess {
@@ -926,7 +933,7 @@ fun DisableAppLockDialog(
                     contentColor = Color.White
                 )
             ) {
-                Text(if (isBusy) "处理中…" else "关闭应用锁")
+                Text(if (isBusy) "处理中…" else "确认关闭")
             }
         },
         dismissButton = {
@@ -973,7 +980,7 @@ private fun SecurityQuestionsEditor(
                                 onClick = { presetMenuExpanded = true },
                                 modifier = Modifier.heightIn(min = 40.dp)
                             ) {
-                                Text("换个推荐问题")
+                                Text("选推荐问题")
                                 Icon(
                                     imageVector = Icons.Outlined.ArrowDropDown,
                                     contentDescription = null,
@@ -1004,8 +1011,24 @@ private fun SecurityQuestionsEditor(
                             questions[idx] = it
                             onChanged()
                         },
-                        placeholder = { Text("输入自定义问题", color = colors.textSecondary) },
+                        placeholder = { Text("输入自定义密保问题", color = colors.textSecondary) },
                         singleLine = true,
+                        trailingIcon = {
+                            if (questions[idx].isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        questions[idx] = ""
+                                        onChanged()
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "清空问题",
+                                        tint = colors.textSecondary
+                                    )
+                                }
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         colors = lockTextFieldColors(),
                         modifier = Modifier.fillMaxWidth()

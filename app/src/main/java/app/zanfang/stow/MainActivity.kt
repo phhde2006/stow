@@ -6,19 +6,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModel
-import app.zanfang.stow.ui.AppLockGateScreen
+import app.zanfang.stow.data.AppLockConfig
 import app.zanfang.stow.ui.ComposerDraftViewModel
 import app.zanfang.stow.ui.MainRoute
 import app.zanfang.stow.ui.PendingRouteCommand
 import app.zanfang.stow.ui.StowMainScreen
-import app.zanfang.stow.ui.theme.LocalStowColors
 import app.zanfang.stow.ui.theme.StowTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,28 +38,16 @@ class MainRouteViewModel : ViewModel() {
     }
 }
 
-class AppLockSessionViewModel : ViewModel() {
-    private val _isUnlocked = MutableStateFlow(false)
-    val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
+class VaultSessionViewModel : ViewModel() {
+    private val _isVaultUnlocked = MutableStateFlow(false)
+    val isVaultUnlocked: StateFlow<Boolean> = _isVaultUnlocked.asStateFlow()
 
-    private val _pendingResetNotice = MutableStateFlow(false)
-    val pendingResetNotice: StateFlow<Boolean> = _pendingResetNotice.asStateFlow()
-
-    fun unlock() {
-        _isUnlocked.value = true
+    fun unlockVault() {
+        _isVaultUnlocked.value = true
     }
 
-    fun unlockAfterReset() {
-        _isUnlocked.value = true
-        _pendingResetNotice.value = true
-    }
-
-    fun consumeResetNotice() {
-        _pendingResetNotice.value = false
-    }
-
-    fun lock() {
-        _isUnlocked.value = false
+    fun lockVault() {
+        _isVaultUnlocked.value = false
     }
 }
 
@@ -72,7 +55,7 @@ class MainActivity : ComponentActivity() {
 
     private val routeViewModel: MainRouteViewModel by viewModels()
     private val composerDraftViewModel: ComposerDraftViewModel by viewModels()
-    private val lockSessionViewModel: AppLockSessionViewModel by viewModels()
+    private val vaultSessionViewModel: VaultSessionViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,45 +68,22 @@ class MainActivity : ComponentActivity() {
         val app = application as StowApplication
         setContent {
             StowTheme {
-                val colors = LocalStowColors.current
                 val pendingRoute by routeViewModel.pendingRoute.collectAsState()
-                val lockConfig by app.appLockStore.configFlow.collectAsState(initial = null)
-                val isUnlocked by lockSessionViewModel.isUnlocked.collectAsState()
-                val pendingResetNotice by lockSessionViewModel.pendingResetNotice.collectAsState()
+                val lockConfig by app.appLockStore.configFlow.collectAsState(initial = AppLockConfig())
+                val isVaultUnlocked by vaultSessionViewModel.isVaultUnlocked.collectAsState()
 
-                val resolvedConfig = lockConfig
-                when {
-                    resolvedConfig == null -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(colors.canvasBackground)
-                        )
-                    }
-                    resolvedConfig.isValidConfigured && !isUnlocked -> {
-                        AppLockGateScreen(
-                            config = resolvedConfig,
-                            appLockStore = app.appLockStore,
-                            onUnlocked = lockSessionViewModel::unlock,
-                            onPasswordResetAndUnlocked = lockSessionViewModel::unlockAfterReset
-                        )
-                    }
-                    else -> {
-                        StowMainScreen(
-                            repository = app.repository,
-                            preferencesStore = app.preferencesStore,
-                            appLockStore = app.appLockStore,
-                            lockConfig = resolvedConfig,
-                            composerDraftViewModel = composerDraftViewModel,
-                            pendingRoute = pendingRoute,
-                            onRouteConsumed = routeViewModel::consume,
-                            onLockNow = lockSessionViewModel::lock,
-                            onLockEnabledInSession = lockSessionViewModel::unlock,
-                            pendingPasswordResetNotice = pendingResetNotice,
-                            onPasswordResetNoticeConsumed = lockSessionViewModel::consumeResetNotice
-                        )
-                    }
-                }
+                StowMainScreen(
+                    repository = app.repository,
+                    preferencesStore = app.preferencesStore,
+                    appLockStore = app.appLockStore,
+                    lockConfig = lockConfig,
+                    isVaultUnlocked = isVaultUnlocked,
+                    composerDraftViewModel = composerDraftViewModel,
+                    pendingRoute = pendingRoute,
+                    onRouteConsumed = routeViewModel::consume,
+                    onVaultUnlocked = vaultSessionViewModel::unlockVault,
+                    onVaultLocked = vaultSessionViewModel::lockVault
+                )
             }
         }
     }
@@ -131,7 +91,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
-            lockSessionViewModel.lock()
+            vaultSessionViewModel.lockVault()
         }
     }
 

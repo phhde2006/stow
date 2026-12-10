@@ -244,4 +244,37 @@ class StowRepositoryTest {
         assertFalse(orphan.exists())
         assertTrue(activeStaging.exists())
     }
+
+    @Test
+    fun encryptedVault_isolatesShortcutAndClearsOnlyEncryptedItems() = runBlocking {
+        val dir = tempFolder.newFolder("vault")
+        val repo = StowRepository(baseDir = dir, documentIO = TestDocumentIO(File(dir, "stow_items.json")))
+
+        val normalRes = repo.addItem(
+            itemId = "normal-1",
+            rawText = "普通取件码 1234",
+            retention = RetentionPolicy.HOURS_24,
+            isEncrypted = false,
+            nowMillis = 10_000L
+        )
+        val vaultRes = repo.addItem(
+            itemId = "vault-1",
+            rawText = "机密备忘 9988",
+            retention = RetentionPolicy.KEEP,
+            isEncrypted = true,
+            nowMillis = 11_000L
+        )
+        assertTrue(normalRes is MutationResult.Success)
+        assertTrue(vaultRes is MutationResult.Success)
+
+        // 加密条目禁止设为桌面快捷入口
+        val shortcutRes = repo.setWidgetShortcut("vault-1", nowMillis = 12_000L)
+        assertTrue(shortcutRes is MutationResult.Failure)
+
+        // 清空加密区只删加密条目，保留普通条目
+        val clearRes = repo.deleteAllEncryptedItems(nowMillis = 13_000L)
+        assertTrue(clearRes is MutationResult.Success)
+        val remainingIds = repo.snapshot.value.items.map { it.id }
+        assertEquals(listOf("normal-1"), remainingIds)
+    }
 }

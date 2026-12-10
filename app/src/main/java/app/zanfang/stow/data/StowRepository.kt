@@ -138,6 +138,7 @@ class StowRepository(
         rawText: String,
         retention: RetentionPolicy,
         useRawTextAsCopyTarget: Boolean = false,
+        isEncrypted: Boolean = false,
         stagedImageFile: File? = null,
         nowMillis: Long = System.currentTimeMillis()
     ): MutationResult {
@@ -193,7 +194,8 @@ class StowRepository(
                     expiresAt = retention.computeExpiresAt(nowMillis),
                     isPinned = false,
                     status = ItemStatus.ACTIVE,
-                    useRawTextAsCopyTarget = useRawTextAsCopyTarget
+                    useRawTextAsCopyTarget = useRawTextAsCopyTarget,
+                    isEncrypted = isEncrypted
                 )
 
                 val reconciled = applyExpiration(current.document, nowMillis)
@@ -349,7 +351,9 @@ class StowRepository(
         nowMillis: Long = System.currentTimeMillis()
     ): MutationResult = mutateDocument(nowMillis) { doc ->
         val validTarget = itemId?.let { id ->
-            doc.items.firstOrNull { it.id == id && it.status == ItemStatus.ACTIVE && !it.isExpiredAt(nowMillis) }
+            doc.items.firstOrNull {
+                it.id == id && !it.isEncrypted && it.status == ItemStatus.ACTIVE && !it.isExpiredAt(nowMillis)
+            }
         }
         if (itemId != null && validTarget == null) {
             return@mutateDocument null
@@ -383,6 +387,44 @@ class StowRepository(
 
                 attachmentFile(target.imageFileName)?.let { file ->
                     runCatching { file.delete() }
+                }
+                MutationResult.Success(null) to true
+            }
+        }
+        if (committed) notifyCommittedSafe()
+        return result
+    }
+
+    suspend fun deleteAllEncryptedItems(
+        nowMillis: Long = System.currentTimeMillis()
+    ): MutationResult {
+        val (result, committed) = withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val (current, initCommitted) = ensureInitializedLocked(nowMillis)
+                if (current.isReadOnly) {
+                    return@withLock MutationResult.Failure("本地数据处于只读保护状态，暂不可删除") to initCommitted
+                }
+                val encryptedTargets = current.document.items.filter { it.isEncrypted }
+                if (encryptedTargets.isEmpty()) {
+                    return@withLock MutationResult.Success(null) to initCommitted
+                }
+
+                val reconciled = applyExpiration(current.document, nowMillis)
+                val encryptedIds = encryptedTargets.map { it.id }.toSet()
+                val remaining = reconciled.items.filterNot { it.isEncrypted }
+                val nextShortcut = if (reconciled.widgetShortcutItemId in encryptedIds) null else reconciled.widgetShortcutItemId
+                val nextDoc = reconciled.copy(items = remaining, widgetShortcutItemId = nextShortcut)
+
+                try {
+                    commitDocumentLocked(nextDoc)
+                } catch (_: IOException) {
+                    return@withLock MutationResult.Failure("清理加密内容失败，请检查存储空间") to initCommitted
+                }
+
+                encryptedTargets.forEach { target ->
+                    attachmentFile(target.imageFileName)?.let { file ->
+                        runCatching { file.delete() }
+                    }
                 }
                 MutationResult.Success(null) to true
             }

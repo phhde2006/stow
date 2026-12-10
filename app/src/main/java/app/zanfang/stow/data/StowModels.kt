@@ -47,7 +47,8 @@ data class StowItem(
     val status: ItemStatus = ItemStatus.ACTIVE,
     val archivedAt: Long? = null,
     val completedAt: Long? = null,
-    val useRawTextAsCopyTarget: Boolean = false
+    val useRawTextAsCopyTarget: Boolean = false,
+    val isEncrypted: Boolean = false
 ) {
     /**
      * 实际点击“复制”时的文本内容：

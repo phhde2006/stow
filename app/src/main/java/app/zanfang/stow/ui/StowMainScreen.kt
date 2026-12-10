@@ -37,6 +37,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Restore
@@ -117,7 +119,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
-enum class MainTab { ACTIVE, ARCHIVE }
+enum class MainTab { ACTIVE, ARCHIVE, VAULT }
 
 data class PendingRouteCommand(
     val id: Long = System.nanoTime(),
@@ -132,13 +134,12 @@ fun StowMainScreen(
     preferencesStore: PreferencesStore,
     appLockStore: AppLockStore,
     lockConfig: AppLockConfig,
+    isVaultUnlocked: Boolean,
     composerDraftViewModel: ComposerDraftViewModel,
     pendingRoute: PendingRouteCommand?,
     onRouteConsumed: (Long) -> Unit,
-    onLockNow: () -> Unit,
-    onLockEnabledInSession: () -> Unit,
-    pendingPasswordResetNotice: Boolean,
-    onPasswordResetNoticeConsumed: () -> Unit
+    onVaultUnlocked: () -> Unit,
+    onVaultLocked: () -> Unit
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -158,6 +159,7 @@ fun StowMainScreen(
 
     // 浮层与弹窗状态
     var showComposerSheet by rememberSaveable { mutableStateOf(false) }
+    var composerForEncrypted by rememberSaveable { mutableStateOf(false) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     var showSetupLockSheet by rememberSaveable { mutableStateOf(false) }
     var showChangePasswordSheet by rememberSaveable { mutableStateOf(false) }
@@ -169,10 +171,30 @@ fun StowMainScreen(
     var retentionEditItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var textEditItemId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(pendingPasswordResetNotice) {
-        if (pendingPasswordResetNotice) {
-            onPasswordResetNoticeConsumed()
-            snackbarHostState.showSnackbar("密码已重置")
+    // 当加密区重新上锁时，自动关闭可能打开的加密条目相关弹窗
+    LaunchedEffect(isVaultUnlocked) {
+        if (!isVaultUnlocked) {
+            if (composerForEncrypted && showComposerSheet) {
+                composerDraftViewModel.resetDraft(defaultRetention)
+                showComposerSheet = false
+                composerForEncrypted = false
+            }
+            val currentItems = snapshot.items
+            if (detailItemId != null && currentItems.any { it.id == detailItemId && it.isEncrypted }) {
+                detailItemId = null
+            }
+            if (deleteConfirmItemId != null && currentItems.any { it.id == deleteConfirmItemId && it.isEncrypted }) {
+                deleteConfirmItemId = null
+            }
+            if (retentionEditItemId != null && currentItems.any { it.id == retentionEditItemId && it.isEncrypted }) {
+                retentionEditItemId = null
+            }
+            if (textEditItemId != null && currentItems.any { it.id == textEditItemId && it.isEncrypted }) {
+                textEditItemId = null
+            }
+            if (fullScreenImageFileName != null && currentItems.any { it.imageFileName == fullScreenImageFileName && it.isEncrypted }) {
+                fullScreenImageFileName = null
+            }
         }
     }
 
@@ -227,6 +249,7 @@ fun StowMainScreen(
         when (cmd.action) {
             MainRoute.ACTION_OPEN_COMPOSER -> {
                 activeTab = MainTab.ACTIVE
+                composerForEncrypted = false
                 showComposerSheet = true
             }
             MainRoute.ACTION_OPEN_SHORTCUT -> {
@@ -234,6 +257,7 @@ fun StowMainScreen(
                 val targetId = cmd.itemId
                 val valid = latest.items.firstOrNull {
                     it.id == targetId &&
+                        !it.isEncrypted &&
                         latest.widgetShortcutItemId == targetId &&
                         it.status == ItemStatus.ACTIVE &&
                         !it.isExpiredAt(now)
@@ -260,7 +284,7 @@ fun StowMainScreen(
     val query = searchQuery.trim().lowercase()
     val filteredActive = remember(snapshot.items, query, nowMillis) {
         snapshot.items
-            .filter { it.status == ItemStatus.ACTIVE && !it.isExpiredAt(nowMillis) }
+            .filter { !it.isEncrypted && it.status == ItemStatus.ACTIVE && !it.isExpiredAt(nowMillis) }
             .filter { item -> matchesQuery(item, query) }
             .sortedWith(
                 compareByDescending<StowItem> { it.isPinned }
@@ -269,9 +293,25 @@ fun StowMainScreen(
     }
     val filteredArchive = remember(snapshot.items, query, nowMillis) {
         snapshot.items
-            .filter { it.status != ItemStatus.ACTIVE || it.isExpiredAt(nowMillis) }
+            .filter { !it.isEncrypted && (it.status != ItemStatus.ACTIVE || it.isExpiredAt(nowMillis)) }
             .filter { item -> matchesQuery(item, query) }
             .sortedByDescending { it.completedAt ?: it.archivedAt ?: it.updatedAt }
+    }
+    val encryptedItemCount = remember(snapshot.items) {
+        snapshot.items.count { it.isEncrypted }
+    }
+    val filteredVault = remember(snapshot.items, query, isVaultUnlocked) {
+        if (!isVaultUnlocked) {
+            emptyList()
+        } else {
+            snapshot.items
+                .filter { it.isEncrypted }
+                .filter { item -> matchesQuery(item, query) }
+                .sortedWith(
+                    compareByDescending<StowItem> { it.isPinned }
+                        .thenByDescending { it.createdAt }
+                )
+        }
     }
 
     fun copyItem(item: StowItem) {
@@ -320,15 +360,36 @@ fun StowMainScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
-            if (activeTab == MainTab.ACTIVE && !snapshot.isReadOnly) {
-                ExtendedFloatingActionButton(
-                    onClick = { showComposerSheet = true },
-                    shape = RoundedCornerShape(18.dp),
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-                    text = { Text("暂放", style = MaterialTheme.typography.titleMedium) }
-                )
+            if (!snapshot.isReadOnly) {
+                when {
+                    activeTab == MainTab.ACTIVE -> {
+                        ExtendedFloatingActionButton(
+                            onClick = {
+                                composerForEncrypted = false
+                                showComposerSheet = true
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
+                            text = { Text("暂放", style = MaterialTheme.typography.titleMedium) }
+                        )
+                    }
+                    activeTab == MainTab.VAULT && lockConfig.isValidConfigured && isVaultUnlocked -> {
+                        ExtendedFloatingActionButton(
+                            onClick = {
+                                composerForEncrypted = true
+                                composerDraftViewModel.resetDraft(RetentionPolicy.KEEP)
+                                showComposerSheet = true
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
+                            text = { Text("加密暂放", style = MaterialTheme.typography.titleMedium) }
+                        )
+                    }
+                }
             }
         }
     ) { innerPadding ->
@@ -424,82 +485,193 @@ fun StowMainScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 双页切换 Pill
+            // 三页切换 Pill（待用 / 已收走 / 加密区）
             SegmentedTabBar(
                 activeTab = activeTab,
                 activeCount = filteredActive.size,
                 archiveCount = filteredArchive.size,
+                vaultCount = if (isVaultUnlocked) filteredVault.size else null,
+                isVaultUnlocked = isVaultUnlocked,
                 onSelect = { activeTab = it }
             )
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 主列表
-            val displayedItems = if (activeTab == MainTab.ACTIVE) filteredActive else filteredArchive
-            if (displayedItems.isEmpty()) {
-                EmptyStateView(
-                    tab = activeTab,
-                    hasSearchQuery = query.isNotEmpty(),
-                    onCreateClick = { showComposerSheet = true }
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(displayedItems, key = { it.id }) { item ->
-                        if (activeTab == MainTab.ACTIVE) {
-                            ActiveStowCard(
-                                item = item,
-                                isWidgetShortcut = snapshot.widgetShortcutItemId == item.id,
-                                nowMillis = nowMillis,
-                                attachmentFile = repository.attachmentFile(item.imageFileName),
-                                onOpenDetail = { detailItemId = item.id },
-                                onCopy = { copyItem(item) },
-                                onViewImage = { fullScreenImageFileName = item.imageFileName },
-                                onComplete = { completeItem(item) },
-                                onTogglePin = {
-                                    scope.launch {
-                                        val res = repository.togglePin(item.id)
-                                        if (res is MutationResult.Failure) {
-                                            snackbarHostState.showSnackbar(res.message)
-                                        }
-                                    }
-                                },
-                                onToggleWidgetShortcut = {
-                                    scope.launch {
-                                        val nextId = if (snapshot.widgetShortcutItemId == item.id) null else item.id
-                                        val res = repository.setWidgetShortcut(nextId)
-                                        when (res) {
-                                            is MutationResult.Success -> snackbarHostState.showSnackbar(
-                                                if (nextId != null) "已放到桌面卡片" else "已从桌面卡片移除"
-                                            )
-                                            is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
-                                        }
-                                    }
-                                },
-                                onChangeRetention = { retentionEditItemId = item.id },
-                                onEditText = { textEditItemId = item.id },
-                                onRequestDelete = { deleteConfirmItemId = item.id }
+            // 主列表 / 加密暂放区
+            if (activeTab == MainTab.VAULT) {
+                when {
+                    !lockConfig.isValidConfigured -> {
+                        VaultNotConfiguredView(
+                            onSetupClick = { showSetupLockSheet = true }
+                        )
+                    }
+                    !isVaultUnlocked -> {
+                        VaultUnlockCard(
+                            config = lockConfig,
+                            appLockStore = appLockStore,
+                            onUnlocked = onVaultUnlocked,
+                            onPasswordResetAndUnlocked = {
+                                onVaultUnlocked()
+                                scope.launch { snackbarHostState.showSnackbar("密码已重置") }
+                            }
+                        )
+                    }
+                    else -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.subtleSurface,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.LockOpen,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "加密区已解锁 · 切出自动上锁",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onVaultLocked,
+                                    modifier = Modifier.heightIn(min = 40.dp)
+                                ) {
+                                    Text("立即上锁")
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        if (filteredVault.isEmpty()) {
+                            EmptyStateView(
+                                tab = MainTab.VAULT,
+                                hasSearchQuery = query.isNotEmpty(),
+                                onCreateClick = {
+                                    composerForEncrypted = true
+                                    composerDraftViewModel.resetDraft(RetentionPolicy.KEEP)
+                                    showComposerSheet = true
+                                }
                             )
                         } else {
-                            ArchiveStowCard(
-                                item = item,
-                                attachmentFile = repository.attachmentFile(item.imageFileName),
-                                onOpenDetail = { detailItemId = item.id },
-                                onViewImage = { fullScreenImageFileName = item.imageFileName },
-                                onRestore = {
-                                    scope.launch {
-                                        val res = repository.restoreToActive(item.id)
-                                        when (res) {
-                                            is MutationResult.Success -> snackbarHostState.showSnackbar("已放回待用，重新开始计时")
-                                            is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 96.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(filteredVault, key = { it.id }) { item ->
+                                    ActiveStowCard(
+                                        item = item,
+                                        isWidgetShortcut = false,
+                                        isEncryptedCard = true,
+                                        nowMillis = nowMillis,
+                                        attachmentFile = repository.attachmentFile(item.imageFileName),
+                                        onOpenDetail = { detailItemId = item.id },
+                                        onCopy = { copyItem(item) },
+                                        onViewImage = { fullScreenImageFileName = item.imageFileName },
+                                        onComplete = { deleteConfirmItemId = item.id },
+                                        onTogglePin = {
+                                            scope.launch {
+                                                val res = repository.togglePin(item.id)
+                                                if (res is MutationResult.Failure) {
+                                                    snackbarHostState.showSnackbar(res.message)
+                                                }
+                                            }
+                                        },
+                                        onToggleWidgetShortcut = {},
+                                        onChangeRetention = { retentionEditItemId = item.id },
+                                        onEditText = { textEditItemId = item.id },
+                                        onRequestDelete = { deleteConfirmItemId = item.id }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                val displayedItems = if (activeTab == MainTab.ACTIVE) filteredActive else filteredArchive
+                if (displayedItems.isEmpty()) {
+                    EmptyStateView(
+                        tab = activeTab,
+                        hasSearchQuery = query.isNotEmpty(),
+                        onCreateClick = {
+                            composerForEncrypted = false
+                            showComposerSheet = true
+                        }
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(displayedItems, key = { it.id }) { item ->
+                            if (activeTab == MainTab.ACTIVE) {
+                                ActiveStowCard(
+                                    item = item,
+                                    isWidgetShortcut = snapshot.widgetShortcutItemId == item.id,
+                                    isEncryptedCard = false,
+                                    nowMillis = nowMillis,
+                                    attachmentFile = repository.attachmentFile(item.imageFileName),
+                                    onOpenDetail = { detailItemId = item.id },
+                                    onCopy = { copyItem(item) },
+                                    onViewImage = { fullScreenImageFileName = item.imageFileName },
+                                    onComplete = { completeItem(item) },
+                                    onTogglePin = {
+                                        scope.launch {
+                                            val res = repository.togglePin(item.id)
+                                            if (res is MutationResult.Failure) {
+                                                snackbarHostState.showSnackbar(res.message)
+                                            }
                                         }
-                                    }
-                                },
-                                onRequestDelete = { deleteConfirmItemId = item.id }
-                            )
+                                    },
+                                    onToggleWidgetShortcut = {
+                                        scope.launch {
+                                            val nextId = if (snapshot.widgetShortcutItemId == item.id) null else item.id
+                                            val res = repository.setWidgetShortcut(nextId)
+                                            when (res) {
+                                                is MutationResult.Success -> snackbarHostState.showSnackbar(
+                                                    if (nextId != null) "已放到桌面卡片" else "已从桌面卡片移除"
+                                                )
+                                                is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                                            }
+                                        }
+                                    },
+                                    onChangeRetention = { retentionEditItemId = item.id },
+                                    onEditText = { textEditItemId = item.id },
+                                    onRequestDelete = { deleteConfirmItemId = item.id }
+                                )
+                            } else {
+                                ArchiveStowCard(
+                                    item = item,
+                                    attachmentFile = repository.attachmentFile(item.imageFileName),
+                                    onOpenDetail = { detailItemId = item.id },
+                                    onViewImage = { fullScreenImageFileName = item.imageFileName },
+                                    onRestore = {
+                                        scope.launch {
+                                            val res = repository.restoreToActive(item.id)
+                                            when (res) {
+                                                is MutationResult.Success -> snackbarHostState.showSnackbar("已放回待用，重新开始计时")
+                                                is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                                            }
+                                        }
+                                    },
+                                    onRequestDelete = { deleteConfirmItemId = item.id }
+                                )
+                            }
                         }
                     }
                 }
@@ -509,25 +681,32 @@ fun StowMainScreen(
 
     // 新建暂放 BottomSheet（ViewModel 托管草稿，旋转不丢暂存图）
     if (showComposerSheet) {
+        val effectiveRetention = if (composerForEncrypted) RetentionPolicy.KEEP else defaultRetention
         ComposerModalSheet(
             draftViewModel = composerDraftViewModel,
-            defaultRetention = defaultRetention,
+            defaultRetention = effectiveRetention,
+            isEncrypted = composerForEncrypted,
             onDismiss = {
                 composerDraftViewModel.resetDraft(defaultRetention)
                 showComposerSheet = false
+                composerForEncrypted = false
             },
             onSaved = {
+                val savedEncrypted = composerForEncrypted
                 composerDraftViewModel.resetDraft(defaultRetention)
                 showComposerSheet = false
+                composerForEncrypted = false
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                scope.launch { snackbarHostState.showSnackbar("已放入待用") }
+                scope.launch {
+                    snackbarHostState.showSnackbar(if (savedEncrypted) "已放入加密暂放区" else "已放入待用")
+                }
             }
         )
     }
 
     // 详情弹窗
     val detailItem = detailItemId?.let { id -> snapshot.items.firstOrNull { it.id == id } }
-    if (detailItem != null) {
+    if (detailItem != null && (!detailItem.isEncrypted || isVaultUnlocked)) {
         ItemDetailSheet(
             item = detailItem,
             isWidgetShortcut = snapshot.widgetShortcutItemId == detailItem.id,
@@ -551,6 +730,10 @@ fun StowMainScreen(
                         snackbarHostState.showSnackbar("已放回待用，重新开始计时")
                     }
                 }
+            },
+            onRequestDelete = {
+                detailItemId = null
+                deleteConfirmItemId = detailItem.id
             }
         )
     }
@@ -687,6 +870,7 @@ fun StowMainScreen(
         SettingsBottomSheet(
             defaultRetention = defaultRetention,
             isLockEnabled = lockConfig.isValidConfigured,
+            isVaultUnlocked = isVaultUnlocked,
             onRetentionSelect = { policy ->
                 scope.launch { preferencesStore.setDefaultRetention(policy) }
             },
@@ -704,7 +888,8 @@ fun StowMainScreen(
             },
             onLockNow = {
                 showSettingsSheet = false
-                onLockNow()
+                onVaultLocked()
+                scope.launch { snackbarHostState.showSnackbar("加密暂放区已上锁") }
             },
             onDisableLock = {
                 showSettingsSheet = false
@@ -719,9 +904,10 @@ fun StowMainScreen(
             appLockStore = appLockStore,
             onDismiss = { showSetupLockSheet = false },
             onCompleted = {
-                onLockEnabledInSession()
+                onVaultUnlocked()
+                activeTab = MainTab.VAULT
                 showSetupLockSheet = false
-                scope.launch { snackbarHostState.showSnackbar("应用锁和密保已开启") }
+                scope.launch { snackbarHostState.showSnackbar("加密暂放区已开启") }
             }
         )
     }
@@ -753,11 +939,16 @@ fun StowMainScreen(
     if (showDisableLockDialog && lockConfig.isValidConfigured) {
         DisableAppLockDialog(
             config = lockConfig,
+            encryptedItemCount = encryptedItemCount,
             appLockStore = appLockStore,
+            onClearEncryptedItems = {
+                repository.deleteAllEncryptedItems() is MutationResult.Success
+            },
             onDismiss = { showDisableLockDialog = false },
             onDisabled = {
+                onVaultLocked()
                 showDisableLockDialog = false
-                scope.launch { snackbarHostState.showSnackbar("应用锁已关闭") }
+                scope.launch { snackbarHostState.showSnackbar("加密暂放区已关闭") }
             }
         )
     }
@@ -768,6 +959,8 @@ private fun SegmentedTabBar(
     activeTab: MainTab,
     activeCount: Int,
     archiveCount: Int,
+    vaultCount: Int?,
+    isVaultUnlocked: Boolean,
     onSelect: (MainTab) -> Unit
 ) {
     val colors = LocalStowColors.current
@@ -780,9 +973,11 @@ private fun SegmentedTabBar(
             modifier = Modifier.padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            val vaultLabel = if (vaultCount != null) "加密区 ($vaultCount)" else "加密区"
             listOf(
                 MainTab.ACTIVE to "待用 ($activeCount)",
-                MainTab.ARCHIVE to "已收走 ($archiveCount)"
+                MainTab.ARCHIVE to "已收走 ($archiveCount)",
+                MainTab.VAULT to vaultLabel
             ).forEach { (tab, label) ->
                 val selected = activeTab == tab
                 Surface(
@@ -794,15 +989,91 @@ private fun SegmentedTabBar(
                         .heightIn(min = 48.dp)
                         .clickable { onSelect(tab) }
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    ) {
+                        if (tab == MainTab.VAULT) {
+                            Icon(
+                                imageVector = if (isVaultUnlocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = if (selected) colors.textPrimary else colors.textSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                             ),
-                            color = if (selected) colors.textPrimary else colors.textSecondary
+                            color = if (selected) colors.textPrimary else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultNotConfiguredView(
+    onSetupClick: () -> Unit
+) {
+    val colors = LocalStowColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = 60.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = colors.cardSurface,
+            border = BorderStroke(1.dp, colors.cardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "加密暂放区未开启",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "设置密码和 3 个密保问题后，可以把敏感信息单独放进这里。访问、添加和删除都需要输入密码，进入软件本身不用输密码。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = onSetupClick,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                ) {
+                    Text("开启加密暂放区", style = MaterialTheme.typography.titleMedium)
                 }
             }
         }
@@ -813,6 +1084,7 @@ private fun SegmentedTabBar(
 private fun ActiveStowCard(
     item: StowItem,
     isWidgetShortcut: Boolean,
+    isEncryptedCard: Boolean = false,
     nowMillis: Long,
     attachmentFile: File?,
     onOpenDetail: () -> Unit,
@@ -897,13 +1169,15 @@ private fun ActiveStowCard(
                                 onTogglePin()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text(if (isWidgetShortcut) "移出桌面卡片" else "放到桌面卡片") },
-                            onClick = {
-                                menuExpanded = false
-                                onToggleWidgetShortcut()
-                            }
-                        )
+                        if (!isEncryptedCard) {
+                            DropdownMenuItem(
+                                text = { Text(if (isWidgetShortcut) "移出桌面卡片" else "放到桌面卡片") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onToggleWidgetShortcut()
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("改保留时间") },
                             onClick = {
@@ -1059,18 +1333,26 @@ private fun ActiveStowCard(
                 OutlinedButton(
                     onClick = onComplete,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, colors.cardBorder),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isEncryptedCard) colors.dangerTint.copy(alpha = 0.45f) else colors.cardBorder
+                    ),
+                    colors = if (isEncryptedCard) {
+                        ButtonDefaults.outlinedButtonColors(contentColor = colors.dangerTint)
+                    } else {
+                        ButtonDefaults.outlinedButtonColors()
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Check,
+                        imageVector = if (isEncryptedCard) Icons.Outlined.DeleteOutline else Icons.Outlined.Check,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("收走", maxLines = 1)
+                    Text(if (isEncryptedCard) "删除" else "收走", maxLines = 1)
                 }
             }
         }
@@ -1236,6 +1518,7 @@ private fun EmptyStateView(
                 text = when {
                     hasSearchQuery -> "没找到相关内容"
                     tab == MainTab.ACTIVE -> "还没有待用内容"
+                    tab == MainTab.VAULT -> "加密暂放区还是空的"
                     else -> "还没有收走的内容"
                 },
                 style = MaterialTheme.typography.titleMedium,
@@ -1245,19 +1528,20 @@ private fun EmptyStateView(
                 text = when {
                     hasSearchQuery -> "换个词搜搜看"
                     tab == MainTab.ACTIVE -> "取件码、车位号、临时链接或截图，用完就丢的东西可以先放这。其他应用里也能点「分享」直接存进来。"
+                    tab == MainTab.VAULT -> "敏感的备忘、链接或图片都可以放这，只有输入密码后才能查看、添加或删除。"
                     else -> "手动收走或到期的记录都会留在这，不会自动删掉。"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary
             )
-            if (!hasSearchQuery && tab == MainTab.ACTIVE) {
+            if (!hasSearchQuery && (tab == MainTab.ACTIVE || tab == MainTab.VAULT)) {
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedButton(
                     onClick = onCreateClick,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("新建一条")
+                    Text(if (tab == MainTab.VAULT) "新建加密条目" else "新建一条")
                 }
             }
         }
@@ -1269,6 +1553,7 @@ private fun EmptyStateView(
 private fun ComposerModalSheet(
     draftViewModel: ComposerDraftViewModel,
     defaultRetention: RetentionPolicy,
+    isEncrypted: Boolean = false,
     onDismiss: () -> Unit,
     onSaved: () -> Unit
 ) {
@@ -1307,7 +1592,7 @@ private fun ComposerModalSheet(
                 .imePadding()
         ) {
             StowComposerContent(
-                title = "新建暂放",
+                title = if (isEncrypted) "新建加密暂放" else "新建暂放",
                 text = draft.text,
                 onTextChange = draftViewModel::updateText,
                 retention = draft.retention,
@@ -1334,7 +1619,7 @@ private fun ComposerModalSheet(
                 },
                 onRemoveImageClick = draftViewModel::removeOrAbandonImage,
                 onDismiss = onDismiss,
-                onSaveClick = { draftViewModel.save(onSaved) },
+                onSaveClick = { draftViewModel.save(isEncrypted = isEncrypted, onSuccess = onSaved) },
                 saveEnabledOverride = draft.canSave
             )
 
@@ -1364,7 +1649,8 @@ private fun ItemDetailSheet(
     onCopy: () -> Unit,
     onViewImage: () -> Unit,
     onComplete: () -> Unit,
-    onRestore: () -> Unit
+    onRestore: () -> Unit,
+    onRequestDelete: () -> Unit
 ) {
     val colors = LocalStowColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1489,7 +1775,19 @@ private fun ItemDetailSheet(
                         Text("复制")
                     }
                 }
-                if (item.status == ItemStatus.ACTIVE) {
+                if (item.isEncrypted) {
+                    OutlinedButton(
+                        onClick = onRequestDelete,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, colors.dangerTint.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.dangerTint),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("删除")
+                    }
+                } else if (item.status == ItemStatus.ACTIVE) {
                     OutlinedButton(
                         onClick = onComplete,
                         shape = RoundedCornerShape(14.dp),
@@ -1610,6 +1908,7 @@ private fun EditItemTextDialog(
 private fun SettingsBottomSheet(
     defaultRetention: RetentionPolicy,
     isLockEnabled: Boolean,
+    isVaultUnlocked: Boolean,
     onRetentionSelect: (RetentionPolicy) -> Unit,
     onSetupLock: () -> Unit,
     onChangePassword: () -> Unit,
@@ -1642,9 +1941,9 @@ private fun SettingsBottomSheet(
                 color = colors.textPrimary
             )
 
-            // 应用锁与密保区块
+            // 加密暂放区设置区块
             Text(
-                text = "应用锁与密保",
+                text = "加密暂放区",
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.textSecondary
             )
@@ -1665,15 +1964,15 @@ private fun SettingsBottomSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (isLockEnabled) "应用锁已开启" else "应用锁未开启",
+                                text = if (isLockEnabled) "加密暂放区已开启" else "加密暂放区未开启",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = colors.textPrimary
                             )
                             Text(
                                 text = if (isLockEnabled) {
-                                    "已设置密码和 3 个密保问题，切出应用后会自动锁定。"
+                                    "访问、添加和删除加密区内容需要输入密码；支持 3 个密保问题重置密码。"
                                 } else {
-                                    "可设置密码保护内容，并配置 3 个密保问题用于忘记密码时重置。"
+                                    "单独划出一块加密空间，访问、添加和删除都需要输入密码，进入软件本身不用输密码。"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textSecondary
@@ -1689,7 +1988,7 @@ private fun SettingsBottomSheet(
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
                         ) {
-                            Text("设置密码与密保")
+                            Text("开启加密暂放区")
                         }
                     } else {
                         Row(
@@ -1719,14 +2018,16 @@ private fun SettingsBottomSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = onLockNow,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                            ) {
-                                Text("立即锁定")
+                            if (isVaultUnlocked) {
+                                OutlinedButton(
+                                    onClick = onLockNow,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    Text("立即上锁")
+                                }
                             }
                             OutlinedButton(
                                 onClick = onDisableLock,
@@ -1737,7 +2038,7 @@ private fun SettingsBottomSheet(
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                             ) {
-                                Text("关闭应用锁")
+                                Text("关闭加密区")
                             }
                         }
                     }

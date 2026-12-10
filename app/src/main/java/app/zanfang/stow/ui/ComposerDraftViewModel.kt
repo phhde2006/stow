@@ -172,7 +172,7 @@ class ComposerDraftViewModel(application: Application) : AndroidViewModel(applic
         )
     }
 
-    fun save(onSuccess: () -> Unit) {
+    fun save(isEncrypted: Boolean = false, onSuccess: () -> Unit) {
         val cur = _state.value
         if (!cur.canSave) return
 
@@ -194,6 +194,7 @@ class ComposerDraftViewModel(application: Application) : AndroidViewModel(applic
                 rawText = cur.text,
                 retention = cur.retention,
                 useRawTextAsCopyTarget = cur.useRawTextAsCopyTarget,
+                isEncrypted = isEncrypted,
                 stagedImageFile = cur.stagedImageFile
             )
             when (res) {
