@@ -1620,7 +1620,17 @@ private fun ComposerModalSheet(
                 onRemoveImageClick = draftViewModel::removeOrAbandonImage,
                 onDismiss = onDismiss,
                 onSaveClick = { draftViewModel.save(isEncrypted = isEncrypted, onSuccess = onSaved) },
-                saveEnabledOverride = draft.canSave
+                saveEnabledOverride = draft.canSave,
+                retentionOptions = if (isEncrypted) {
+                    listOf(
+                        RetentionPolicy.KEEP,
+                        RetentionPolicy.HOURS_24,
+                        RetentionPolicy.DAYS_3,
+                        RetentionPolicy.DAYS_7
+                    )
+                } else {
+                    RetentionPolicy.entries
+                }
             )
 
             if (draft.imageImportFailed && draft.text.isNotBlank()) {
@@ -2046,7 +2056,7 @@ private fun SettingsBottomSheet(
             }
 
             Text(
-                text = "默认保留时间",
+                text = "默认保留时间（加密区默认一直保留）",
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.textSecondary
             )

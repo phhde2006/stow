@@ -75,7 +75,8 @@ fun StowComposerContent(
     onDismiss: () -> Unit,
     onSaveClick: () -> Unit,
     modifier: Modifier = Modifier,
-    saveEnabledOverride: Boolean? = null
+    saveEnabledOverride: Boolean? = null,
+    retentionOptions: List<RetentionPolicy> = RetentionPolicy.entries
 ) {
     val colors = LocalStowColors.current
     val extraction = remember(text, stagedImageFile) {
@@ -318,7 +319,7 @@ fun StowComposerContent(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    RetentionPolicy.entries.forEach { policy ->
+                    retentionOptions.forEach { policy ->
                         val selected = retention == policy
                         Surface(
                             shape = RoundedCornerShape(14.dp),

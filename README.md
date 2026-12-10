@@ -4,11 +4,11 @@
 > 面向 vivo / iQOO **OriginOS 6**（Android 15/16，兼容 Android 10+ / `minSdk 29`、`targetSdk 35`）设计开发的纯离线原生安卓应用，由 **Gemini（Antigravity）× ChatGPT（Sol 6.2 medium）** 历经三轮深度对话与评审迭代共同完成。
 
 ## 成品安装包
-- **正式签名 Release APK**：`release/暂放-Stow-v1.0.3-release.apk`（**2.66 MB**，已启用 R8 代码优化与资源压缩）
-- **SHA-256**：`3FAD9B4AFD8560DBD1431671C4B314ADAE2EC29F4C2C178675284999BF5BD23B`
-- **R8 符号映射表**：`release/mapping-v1.0.3.txt`
+- **正式签名 Release APK**：`release/暂放-Stow-v1.0.4-release.apk`（**2.66 MB**，已启用 R8 代码优化与资源压缩）
+- **SHA-256**：`05C38FA8401C84474AE828B6773CCC5335277ADB64EE321EDCB4C3C5A43028E7`
+- **R8 符号映射表**：`release/mapping-v1.0.4.txt`
 - **安装方式**：
-  1. 直接将 `release/暂放-Stow-v1.0.3-release.apk` 发送到 OriginOS 6 手机，点击即可安装；
+  1. 直接将 `release/暂放-Stow-v1.0.4-release.apk` 发送到 OriginOS 6 手机，点击即可安装；
   2. 或手机通过数据线开启 USB 调试后，双击根目录 `一键USB安装到手机.bat` 自动安装。
 
 ## 解决的核心痛点
