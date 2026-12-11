@@ -1,3 +1,4 @@
+// Gradle plugin and module settings for Stow (Android 10+ / minSdk 29).
 pluginManagement {
     repositories {
         google {
