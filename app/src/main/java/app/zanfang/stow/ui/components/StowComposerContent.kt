@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import app.zanfang.stow.data.RetentionPolicy
 import app.zanfang.stow.domain.SmartExtractor
 import app.zanfang.stow.ui.theme.LocalStowColors
+import app.zanfang.stow.ui.theme.StowShape
+import app.zanfang.stow.ui.theme.StowSpacing
 import java.io.File
 
 /**
@@ -126,7 +128,7 @@ fun StowComposerContent(
         ) {
             if (!errorMessage.isNullOrBlank()) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = StowShape.mediumShape,
                     color = colors.dangerContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -150,10 +152,10 @@ fun StowComposerContent(
                 },
                 minLines = 3,
                 maxLines = 6,
-                shape = RoundedCornerShape(16.dp),
+                shape = StowShape.fieldShape,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = colors.cardBorder,
+                    unfocusedBorderColor = colors.borderStrong,
                     focusedContainerColor = colors.subtleSurface.copy(alpha = 0.45f),
                     unfocusedContainerColor = colors.subtleSurface.copy(alpha = 0.45f)
                 ),
@@ -169,8 +171,8 @@ fun StowComposerContent(
                     if (showPasteButton) {
                         OutlinedButton(
                             onClick = onPasteClick,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, colors.cardBorder),
+                            shape = StowShape.fieldShape,
+                            border = BorderStroke(1.dp, colors.borderStrong),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(
@@ -186,8 +188,8 @@ fun StowComposerContent(
                         OutlinedButton(
                             onClick = onPickImageClick,
                             enabled = !isImportingImage,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, colors.cardBorder),
+                            shape = StowShape.fieldShape,
+                            border = BorderStroke(1.dp, colors.borderStrong),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(
@@ -230,7 +232,7 @@ fun StowComposerContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(150.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(StowShape.fieldShape)
                         .background(colors.subtleSurface)
                 ) {
                     LocalImagePreview(
@@ -241,7 +243,7 @@ fun StowComposerContent(
                         modifier = Modifier.matchParentSize()
                     )
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = StowShape.fullShape,
                         color = colors.cardSurface.copy(alpha = 0.92f),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -266,7 +268,7 @@ fun StowComposerContent(
             if (!extractedPrimary.isNullOrBlank()) {
                 val effectiveCopyPreview = if (useRawTextAsCopyTarget) text.trim() else extractedPrimary
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = StowShape.mediumShape,
                     color = colors.subtleSurface,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -332,7 +334,7 @@ fun StowComposerContent(
                     retentionOptions.forEach { policy ->
                         val selected = retention == policy
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = StowShape.mediumShape,
                             color = if (selected) {
                                 MaterialTheme.colorScheme.primaryContainer
                             } else {
@@ -373,7 +375,7 @@ fun StowComposerContent(
         Button(
             onClick = onSaveClick,
             enabled = canSave,
-            shape = RoundedCornerShape(16.dp),
+            shape = StowShape.fieldShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary

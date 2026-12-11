@@ -1,14 +1,14 @@
 # 暂放 / Stow (`app.zanfang.stow`)
 
 > **临时要用的东西，先放这儿，用完就收走。**
-> 面向 vivo / iQOO **OriginOS 6**（Android 15/16，兼容 Android 10+ / `minSdk 29`、`targetSdk 35`）设计开发的纯离线原生安卓应用，由 **Gemini（Antigravity）× ChatGPT（Sol 6.2 medium）** 历经三轮深度对话与评审迭代共同完成。
+> 面向 **Android 10+ 全机型**（`minSdk 29`、`targetSdk 35`）设计开发的纯离线原生安卓应用，轻快直给、零外部权限，适配深浅色模式与全机型手势/三键导航。
 
 ## 成品安装包
-- **正式签名 Release APK**：`release/暂放-Stow-v1.0.5-release.apk`（**3.09 MB**，已启用 R8 代码优化与资源压缩）
-- **SHA-256**：`CF80A25E5A7B369F13925B0FA8A0621AE715945C9B69C3D2354C02883CBBD191`
-- **R8 符号映射表**：`release/mapping-v1.0.5.txt`
+- **正式签名 Release APK**：`release/暂放-Stow-v1.0.6-release.apk`（**3.14 MB**，已启用 R8 代码优化与资源压缩）
+- **SHA-256**：`783A0AEC421BF97CDF65550AAB246666CBCA5D7025A7AE3F923A3F20E5F16AFD`
+- **R8 符号映射表**：`release/mapping-v1.0.6.txt`
 - **安装方式**：
-  1. 直接将 `release/暂放-Stow-v1.0.5-release.apk` 发送到 OriginOS 6 手机，点击即可安装；
+  1. 直接将 `release/暂放-Stow-v1.0.6-release.apk` 发送到 Android 10+ 手机，点击即可安装；
   2. 或手机通过数据线开启 USB 调试后，双击根目录 `一键USB安装到手机.bat` 自动安装。
 
 ## 解决的核心痛点

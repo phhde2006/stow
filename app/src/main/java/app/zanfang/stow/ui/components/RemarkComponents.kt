@@ -1,5 +1,7 @@
 package app.zanfang.stow.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -16,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -30,20 +31,26 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.zanfang.stow.domain.MAX_REMARK_LENGTH
 import app.zanfang.stow.domain.RemarkCategoryBarModel
 import app.zanfang.stow.domain.RemarkFilter
 import app.zanfang.stow.domain.RemarkGroup
 import app.zanfang.stow.domain.normalizeRemark
 import app.zanfang.stow.ui.theme.LocalStowColors
+import app.zanfang.stow.ui.theme.StowMotion
+import app.zanfang.stow.ui.theme.StowShape
+import app.zanfang.stow.ui.theme.StowSpacing
+import app.zanfang.stow.ui.theme.StowType
+import app.zanfang.stow.ui.theme.motionMillis
 
 @Composable
 fun RemarkBadge(
@@ -52,7 +59,7 @@ fun RemarkBadge(
 ) {
     val colors = LocalStowColors.current
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = StowShape.smallShape,
         color = colors.subtleSurface,
         modifier = modifier
     ) {
@@ -64,12 +71,12 @@ fun RemarkBadge(
                 imageVector = Icons.AutoMirrored.Outlined.Label,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(13.dp)
+                modifier = Modifier.size(12.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = remark,
-                style = MaterialTheme.typography.labelMedium,
+                style = StowType.meta,
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -90,7 +97,7 @@ fun RemarkInputSection(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(StowSpacing.sm)
     ) {
         OutlinedTextField(
             value = remark,
@@ -100,10 +107,7 @@ fun RemarkInputSection(
             },
             label = { Text("备注（选填）") },
             placeholder = {
-                Text(
-                    text = "比如：快递、公司、账单",
-                    color = colors.textSecondary
-                )
+                Text(text = "比如：快递、公司、账单", color = colors.textSecondary)
             },
             leadingIcon = {
                 Icon(
@@ -118,16 +122,17 @@ fun RemarkInputSection(
                     IconButton(onClick = { onRemarkChange("") }) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
-                            contentDescription = "清空备注"
+                            contentDescription = "清空备注",
+                            tint = colors.textSecondary
                         )
                     }
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = StowShape.fieldShape,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = colors.cardBorder,
+                unfocusedBorderColor = colors.borderStrong,
                 focusedContainerColor = colors.subtleSurface.copy(alpha = 0.45f),
                 unfocusedContainerColor = colors.subtleSurface.copy(alpha = 0.45f)
             ),
@@ -139,46 +144,16 @@ fun RemarkInputSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(StowSpacing.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 existingRemarks.forEach { suggestion ->
                     val selected = normalizedCurrent == suggestion
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            colors.subtleSurface
-                        },
-                        border = if (selected) {
-                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-                        } else {
-                            null
-                        },
-                        modifier = Modifier
-                            .heightIn(min = 40.dp)
-                            .clickable {
-                                onRemarkChange(if (selected) "" else suggestion)
-                            }
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = suggestion,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    colors.textPrimary
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    StowChip(
+                        label = suggestion,
+                        selected = selected,
+                        onClick = { onRemarkChange(if (selected) "" else suggestion) }
+                    )
                 }
             }
         }
@@ -194,30 +169,30 @@ fun RemarkFilterAndGroupBar(
     onToggleGrouped: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = LocalStowColors.current
-
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(StowSpacing.sm)
     ) {
         Row(
             modifier = Modifier
                 .weight(1f)
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(StowSpacing.sm),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            RemarkFilterChip(
-                label = "全部 (${model.totalCount})",
+            StowChip(
+                label = "全部",
+                trailingCount = model.totalCount,
                 selected = selectedFilter == RemarkFilter.All,
                 onClick = { onSelectFilter(RemarkFilter.All) }
             )
 
             model.namedRemarks.forEach { summary ->
                 val isSelected = selectedFilter == RemarkFilter.Named(summary.remark)
-                RemarkFilterChip(
-                    label = "${summary.remark} (${summary.count})",
+                StowChip(
+                    label = summary.remark,
+                    trailingCount = summary.count,
                     selected = isSelected,
                     onClick = {
                         onSelectFilter(
@@ -229,8 +204,9 @@ fun RemarkFilterAndGroupBar(
 
             if (model.unremarkedCount > 0 || selectedFilter == RemarkFilter.Unremarked) {
                 val isSelected = selectedFilter == RemarkFilter.Unremarked
-                RemarkFilterChip(
-                    label = "未备注 (${model.unremarkedCount})",
+                StowChip(
+                    label = "未备注",
+                    trailingCount = model.unremarkedCount,
                     selected = isSelected,
                     onClick = {
                         onSelectFilter(
@@ -241,24 +217,28 @@ fun RemarkFilterAndGroupBar(
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = if (isGrouped) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                colors.cardSurface
-            },
-            border = BorderStroke(
-                width = if (isGrouped) 1.5.dp else 1.dp,
-                color = if (isGrouped) MaterialTheme.colorScheme.primary else colors.cardBorder
-            ),
-            modifier = Modifier
-                .heightIn(min = 42.dp)
-                .semantics {
-                    contentDescription = if (isGrouped) "取消按备注分组" else "按备注分组"
-                }
-                .clickable(onClick = onToggleGrouped)
-        ) {
+        GroupToggle(isGrouped = isGrouped, onClick = onToggleGrouped)
+    }
+}
+
+@Composable
+private fun GroupToggle(isGrouped: Boolean, onClick: () -> Unit) {
+    val colors = LocalStowColors.current
+    Surface(
+        shape = StowShape.mediumShape,
+        color = if (isGrouped) MaterialTheme.colorScheme.primaryContainer else colors.cardSurface,
+        border = BorderStroke(
+            width = if (isGrouped) 1.5.dp else 1.dp,
+            color = if (isGrouped) MaterialTheme.colorScheme.primary else colors.cardBorder
+        ),
+        modifier = Modifier
+            .heightIn(min = StowSpacing.minTouch)
+            .semantics {
+                contentDescription = if (isGrouped) "取消按备注分组" else "按备注分组"
+            }
+            .clickable(onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -273,7 +253,7 @@ fun RemarkFilterAndGroupBar(
                     },
                     modifier = Modifier.size(16.dp)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = "分组",
                     style = MaterialTheme.typography.labelLarge.copy(
@@ -292,49 +272,6 @@ fun RemarkFilterAndGroupBar(
 }
 
 @Composable
-private fun RemarkFilterChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val colors = LocalStowColors.current
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            colors.cardSurface
-        },
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else colors.cardBorder
-        ),
-        modifier = Modifier
-            .heightIn(min = 42.dp)
-            .clickable(onClick = onClick)
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                ),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    colors.textPrimary
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
 fun RemarkGroupHeader(
     group: RemarkGroup,
     collapsed: Boolean,
@@ -342,12 +279,19 @@ fun RemarkGroupHeader(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalStowColors.current
+    val rotation by animateFloatAsState(
+        targetValue = if (collapsed) -90f else 0f,
+        animationSpec = tween(motionMillis(StowMotion.STANDARD)),
+        label = "groupChevron"
+    )
+
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = StowShape.mediumShape,
         color = colors.subtleSurface,
+        border = BorderStroke(1.dp, colors.cardBorder),
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = StowSpacing.minTouch)
             .clickable(onClick = onToggleCollapse)
     ) {
         Row(
@@ -357,7 +301,11 @@ fun RemarkGroupHeader(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = if (group.isUnremarked) Icons.Outlined.FolderOpen else Icons.AutoMirrored.Outlined.Label,
+                imageVector = if (group.isUnremarked) {
+                    Icons.Outlined.FolderOpen
+                } else {
+                    Icons.AutoMirrored.Outlined.Label
+                },
                 contentDescription = null,
                 tint = if (group.isUnremarked) colors.textSecondary else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp)
@@ -365,7 +313,7 @@ fun RemarkGroupHeader(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = group.label,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                style = MaterialTheme.typography.titleMedium,
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -374,20 +322,19 @@ fun RemarkGroupHeader(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "${group.items.size} 条",
-                style = MaterialTheme.typography.labelMedium,
+                style = StowType.meta,
                 color = colors.textSecondary
             )
             Spacer(modifier = Modifier.width(4.dp))
             Icon(
-                imageVector = if (collapsed) {
-                    Icons.AutoMirrored.Outlined.KeyboardArrowRight
-                } else {
-                    Icons.Outlined.KeyboardArrowDown
-                },
+                imageVector = Icons.Outlined.KeyboardArrowDown,
                 contentDescription = if (collapsed) "展开分组" else "收起分组",
                 tint = colors.textSecondary,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier
+                    .size(20.dp)
+                    .rotate(rotation)
             )
         }
     }
 }
+

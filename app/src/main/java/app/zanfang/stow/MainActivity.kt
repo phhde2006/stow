@@ -12,8 +12,9 @@ import androidx.lifecycle.ViewModel
 import app.zanfang.stow.data.AppLockConfig
 import app.zanfang.stow.ui.ComposerDraftViewModel
 import app.zanfang.stow.ui.MainRoute
-import app.zanfang.stow.ui.PendingRouteCommand
 import app.zanfang.stow.ui.StowMainScreen
+import app.zanfang.stow.ui.components.ImageMemoryCache
+import app.zanfang.stow.ui.state.PendingRouteCommand
 import app.zanfang.stow.ui.theme.StowTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,7 +48,10 @@ class VaultSessionViewModel : ViewModel() {
     }
 
     fun lockVault() {
-        _isVaultUnlocked.value = false
+        if (_isVaultUnlocked.value) {
+            _isVaultUnlocked.value = false
+            ImageMemoryCache.clear()
+        }
     }
 }
 

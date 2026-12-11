@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,6 +36,7 @@ import app.zanfang.stow.domain.RemarkOrganizer
 import app.zanfang.stow.ui.ComposerDraftViewModel
 import app.zanfang.stow.ui.components.StowComposerContent
 import app.zanfang.stow.ui.theme.LocalStowColors
+import app.zanfang.stow.ui.theme.StowShape
 import app.zanfang.stow.ui.theme.StowTheme
 
 /**
@@ -99,7 +99,7 @@ class ShareReceiverActivity : ComponentActivity() {
                     contentAlignment = Alignment.BottomCenter
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                        shape = StowShape.sheetShape,
                         color = colors.cardSurface,
                         tonalElevation = 0.dp,
                         shadowElevation = 6.dp,
