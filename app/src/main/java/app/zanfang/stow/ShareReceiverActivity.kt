@@ -26,12 +26,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import app.zanfang.stow.data.RetentionPolicy
+import app.zanfang.stow.domain.RemarkOrganizer
 import app.zanfang.stow.ui.ComposerDraftViewModel
 import app.zanfang.stow.ui.components.StowComposerContent
 import app.zanfang.stow.ui.theme.LocalStowColors
@@ -71,9 +73,18 @@ class ShareReceiverActivity : ComponentActivity() {
                 val colors = LocalStowColors.current
                 val haptic = LocalHapticFeedback.current
                 val draft by draftViewModel.state.collectAsState()
+                val snapshot by app.repository.snapshot.collectAsState()
                 val defaultRetention by app.preferencesStore.defaultRetentionFlow
                     .collectAsState(initial = RetentionPolicy.HOURS_24)
+                val existingRemarks = remember(snapshot.items) {
+                    RemarkOrganizer.suggestRemarks(
+                        snapshot.items.filter { !it.isEncrypted }
+                    )
+                }
 
+                LaunchedEffect(Unit) {
+                    app.repository.ensureInitialized()
+                }
                 LaunchedEffect(defaultRetention) {
                     draftViewModel.applyDefaultRetentionIfUnset(defaultRetention)
                 }
@@ -120,6 +131,9 @@ class ShareReceiverActivity : ComponentActivity() {
                                         finish()
                                     }
                                 },
+                                remark = draft.remark,
+                                onRemarkChange = draftViewModel::updateRemark,
+                                existingRemarks = existingRemarks,
                                 saveEnabledOverride = draft.canSave
                             )
 

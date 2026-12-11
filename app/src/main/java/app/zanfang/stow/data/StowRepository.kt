@@ -1,6 +1,7 @@
 package app.zanfang.stow.data
 
 import app.zanfang.stow.domain.SmartExtractor
+import app.zanfang.stow.domain.normalizeRemark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -101,28 +102,40 @@ class StowRepository(
         return File(attachmentsDir, safeName)
     }
 
-    suspend fun ensureInitialized(nowMillis: Long = System.currentTimeMillis()): StowSnapshot {
+    suspend fun ensureInitialized(
+        nowMillis: Long = System.currentTimeMillis(),
+        archiveRetentionMillis: Long? = null
+    ): StowSnapshot {
         val (snap, committed) = withContext(Dispatchers.IO) {
             mutex.withLock {
-                ensureInitializedLocked(nowMillis)
+                ensureInitializedLocked(nowMillis, archiveRetentionMillis)
             }
         }
         if (committed) notifyCommittedSafe()
         return snap
     }
 
-    suspend fun reconcileExpiredItems(nowMillis: Long = System.currentTimeMillis()): StowSnapshot {
+    suspend fun reconcileExpiredItems(
+        nowMillis: Long = System.currentTimeMillis(),
+        archiveRetentionMillis: Long? = null
+    ): StowSnapshot {
         val (snap, committed) = withContext(Dispatchers.IO) {
             mutex.withLock {
-                val (current, initCommitted) = ensureInitializedLocked(nowMillis)
+                val (current, initCommitted) = ensureInitializedLocked(nowMillis, archiveRetentionMillis)
                 if (current.isReadOnly) return@withLock current to initCommitted
-                val updatedDoc = applyExpiration(current.document, nowMillis)
+                val afterExpiration = applyExpiration(current.document, nowMillis)
+                val (updatedDoc, purgedItems) = applyArchivePurge(afterExpiration, nowMillis, archiveRetentionMillis)
                 if (updatedDoc != current.document) {
                     return@withLock try {
                         commitDocumentLocked(updatedDoc)
+                        purgedItems.forEach { purged ->
+                            attachmentFile(purged.imageFileName)?.let { file ->
+                                runCatching { file.delete() }
+                            }
+                        }
                         _snapshot.value to true
                     } catch (_: IOException) {
-                        // 写盘失败：保留上次确认落盘的快照，不冒充已提交
+                        // 写盘失败：保留上次确认落盘的快照，不冒充已提交，也不删除附件
                         current to initCommitted
                     }
                 }
@@ -139,6 +152,7 @@ class StowRepository(
         retention: RetentionPolicy,
         useRawTextAsCopyTarget: Boolean = false,
         isEncrypted: Boolean = false,
+        remark: String? = null,
         stagedImageFile: File? = null,
         nowMillis: Long = System.currentTimeMillis()
     ): MutationResult {
@@ -195,7 +209,8 @@ class StowRepository(
                     isPinned = false,
                     status = ItemStatus.ACTIVE,
                     useRawTextAsCopyTarget = useRawTextAsCopyTarget,
-                    isEncrypted = isEncrypted
+                    isEncrypted = isEncrypted,
+                    remark = normalizeRemark(remark)
                 )
 
                 val reconciled = applyExpiration(current.document, nowMillis)
@@ -324,6 +339,8 @@ class StowRepository(
         itemId: String,
         newRawText: String,
         useRawTextAsCopyTarget: Boolean,
+        remark: String? = null,
+        updateRemark: Boolean = false,
         nowMillis: Long = System.currentTimeMillis()
     ): MutationResult = mutateDocument(nowMillis) { doc ->
         val idx = doc.items.indexOfFirst { it.id == itemId }
@@ -340,6 +357,7 @@ class StowRepository(
             primaryValue = extraction.primaryValue,
             secondaryHint = extraction.secondaryHint,
             useRawTextAsCopyTarget = useRawTextAsCopyTarget,
+            remark = if (updateRemark) normalizeRemark(remark) else target.remark,
             updatedAt = nowMillis
         )
         val newList = doc.items.toMutableList().apply { this[idx] = updated }
@@ -458,7 +476,10 @@ class StowRepository(
         return result
     }
 
-    private fun ensureInitializedLocked(nowMillis: Long): Pair<StowSnapshot, Boolean> {
+    private fun ensureInitializedLocked(
+        nowMillis: Long,
+        archiveRetentionMillis: Long? = null
+    ): Pair<StowSnapshot, Boolean> {
         if (initialized) return _snapshot.value to false
 
         if (!documentIO.exists()) {
@@ -495,7 +516,8 @@ class StowRepository(
             return _snapshot.value to false
         }
 
-        val reconciled = applyExpiration(parsed, nowMillis)
+        val afterExpiration = applyExpiration(parsed, nowMillis)
+        val (reconciled, purgedItems) = applyArchivePurge(afterExpiration, nowMillis, archiveRetentionMillis)
         var effectiveDoc = parsed
         var committed = false
         if (reconciled != parsed) {
@@ -503,6 +525,11 @@ class StowRepository(
                 documentIO.writeUtf8Atomic(json.encodeToString(reconciled))
                 effectiveDoc = reconciled
                 committed = true
+                purgedItems.forEach { purged ->
+                    attachmentFile(purged.imageFileName)?.let { file ->
+                        runCatching { file.delete() }
+                    }
+                }
             } catch (_: IOException) {
                 // 写盘失败时保留已确认落盘的 parsed，不发布未提交的 reconciled
                 effectiveDoc = parsed
@@ -559,6 +586,20 @@ class StowRepository(
         } else {
             doc
         }
+    }
+
+    private fun applyArchivePurge(
+        doc: StowDocument,
+        nowMillis: Long,
+        archiveRetentionMillis: Long?
+    ): Pair<StowDocument, List<StowItem>> {
+        if (archiveRetentionMillis == null) return doc to emptyList()
+        val purged = doc.items.filter { it.shouldPurgeArchivedAt(nowMillis, archiveRetentionMillis) }
+        if (purged.isEmpty()) return doc to emptyList()
+        val purgedIds = purged.map { it.id }.toSet()
+        val remaining = doc.items.filterNot { it.id in purgedIds }
+        val nextShortcut = if (doc.widgetShortcutItemId in purgedIds) null else doc.widgetShortcutItemId
+        return doc.copy(items = remaining, widgetShortcutItemId = nextShortcut) to purged
     }
 
     private fun cleanupOrphanAttachmentsLocked(doc: StowDocument) {

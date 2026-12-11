@@ -25,6 +25,17 @@ enum class RetentionPolicy(val label: String, val durationMillis: Long?) {
 }
 
 @Serializable
+enum class ArchiveRetentionPolicy(val label: String, val durationMillis: Long?) {
+    DAYS_3("3天", 3L * 24L * 3600_000L),
+    DAYS_7("7天", 7L * 24L * 3600_000L),
+    DAYS_30("30天", 30L * 24L * 3600_000L),
+    NEVER("不自动删除", null);
+
+    fun computePurgeAt(archivedSinceMillis: Long): Long? =
+        durationMillis?.let { archivedSinceMillis + it }
+}
+
+@Serializable
 enum class ItemStatus {
     ACTIVE,
     COMPLETED,
@@ -48,7 +59,8 @@ data class StowItem(
     val archivedAt: Long? = null,
     val completedAt: Long? = null,
     val useRawTextAsCopyTarget: Boolean = false,
-    val isEncrypted: Boolean = false
+    val isEncrypted: Boolean = false,
+    val remark: String? = null
 ) {
     /**
      * 实际点击“复制”时的文本内容：
@@ -66,6 +78,18 @@ data class StowItem(
 
     fun isExpiredAt(nowMillis: Long): Boolean =
         expiresAt != null && expiresAt <= nowMillis
+
+    fun archivedSinceMillis(): Long = completedAt ?: archivedAt ?: updatedAt
+
+    fun purgeAtMillis(archiveRetentionMillis: Long?): Long? {
+        if (isEncrypted || status == ItemStatus.ACTIVE || archiveRetentionMillis == null) return null
+        return archivedSinceMillis() + archiveRetentionMillis
+    }
+
+    fun shouldPurgeArchivedAt(nowMillis: Long, archiveRetentionMillis: Long?): Boolean {
+        val purgeAt = purgeAtMillis(archiveRetentionMillis) ?: return false
+        return purgeAt <= nowMillis
+    }
 }
 
 @Serializable

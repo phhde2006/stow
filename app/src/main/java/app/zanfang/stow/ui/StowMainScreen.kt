@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -99,6 +100,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.zanfang.stow.BuildConfig
 import app.zanfang.stow.data.AppLockConfig
 import app.zanfang.stow.data.AppLockStore
+import app.zanfang.stow.data.ArchiveRetentionPolicy
 import app.zanfang.stow.data.ImageImportPipeline
 import app.zanfang.stow.data.ItemKind
 import app.zanfang.stow.data.ItemStatus
@@ -109,12 +111,20 @@ import app.zanfang.stow.data.StagedImageResult
 import app.zanfang.stow.data.StoreHealth
 import app.zanfang.stow.data.StowItem
 import app.zanfang.stow.data.StowRepository
+import app.zanfang.stow.domain.RemarkFilter
+import app.zanfang.stow.domain.RemarkOrganizer
+import app.zanfang.stow.domain.normalizeRemark
 import app.zanfang.stow.ui.components.LocalImagePreview
+import app.zanfang.stow.ui.components.RemarkBadge
+import app.zanfang.stow.ui.components.RemarkFilterAndGroupBar
+import app.zanfang.stow.ui.components.RemarkGroupHeader
+import app.zanfang.stow.ui.components.RemarkInputSection
 import app.zanfang.stow.ui.components.StowComposerContent
 import app.zanfang.stow.ui.theme.LocalStowColors
 import app.zanfang.stow.util.ClipboardHelper
 import app.zanfang.stow.util.TimeFormatters
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -151,11 +161,24 @@ fun StowMainScreen(
     val snapshot by repository.snapshot.collectAsState()
     val defaultRetention by preferencesStore.defaultRetentionFlow
         .collectAsState(initial = RetentionPolicy.HOURS_24)
+    val archiveRetentionState by preferencesStore.archiveRetentionFlow
+        .collectAsState(initial = null)
+    val archiveRetention = archiveRetentionState ?: ArchiveRetentionPolicy.DAYS_7
 
     var activeTab by rememberSaveable { mutableStateOf(MainTab.ACTIVE) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // 备注筛选与分组视图状态（待用区与加密区完全隔离）
+    var activeRemarkFilterKey by rememberSaveable { mutableStateOf("") }
+    var activeGroupedByRemark by rememberSaveable { mutableStateOf(false) }
+    var activeCollapsedGroupKeys by remember { mutableStateOf(emptySet<String>()) }
+    var vaultRemarkFilterKey by rememberSaveable { mutableStateOf("") }
+    var vaultGroupedByRemark by rememberSaveable { mutableStateOf(false) }
+    var vaultCollapsedGroupKeys by remember { mutableStateOf(emptySet<String>()) }
+    val activeListState = rememberLazyListState()
+    val vaultListState = rememberLazyListState()
 
     // 浮层与弹窗状态
     var showComposerSheet by rememberSaveable { mutableStateOf(false) }
@@ -170,10 +193,14 @@ fun StowMainScreen(
     var deleteConfirmItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var retentionEditItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var textEditItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showArchiveRetentionDialog by rememberSaveable { mutableStateOf(false) }
 
-    // 当加密区重新上锁时，自动关闭可能打开的加密条目相关弹窗
+    // 当加密区重新上锁时，自动关闭可能打开的加密条目相关弹窗并清空加密区筛选状态
     LaunchedEffect(isVaultUnlocked) {
         if (!isVaultUnlocked) {
+            vaultRemarkFilterKey = ""
+            vaultGroupedByRemark = false
+            vaultCollapsedGroupKeys = emptySet()
             if (composerForEncrypted && showComposerSheet) {
                 composerDraftViewModel.resetDraft(defaultRetention)
                 showComposerSheet = false
@@ -198,16 +225,18 @@ fun StowMainScreen(
         }
     }
 
-    // 启动初始化 & 回到前台校正
-    LaunchedEffect(Unit) {
-        repository.reconcileExpiredItems()
+    // 启动初始化 & 回收策略变更后校正（等待真实持久化回收策略后再清理已收走，避免误删）
+    LaunchedEffect(archiveRetentionState) {
+        val loadedPolicy = archiveRetentionState ?: return@LaunchedEffect
+        repository.reconcileExpiredItems(archiveRetentionMillis = loadedPolicy.durationMillis)
         nowMillis = System.currentTimeMillis()
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch {
-                    repository.reconcileExpiredItems()
+                    val policy = archiveRetentionState ?: preferencesStore.archiveRetentionFlow.first()
+                    repository.reconcileExpiredItems(archiveRetentionMillis = policy.durationMillis)
                     nowMillis = System.currentTimeMillis()
                 }
             }
@@ -216,17 +245,23 @@ fun StowMainScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // 前台停留跨到期点调度：精准等待最早到期点后立即校正
-    LaunchedEffect(snapshot.items) {
+    // 前台停留跨到期点/回收清理点调度：精准等待最早触发点后立即校正
+    LaunchedEffect(snapshot.items, archiveRetentionState) {
+        val loadedPolicy = archiveRetentionState ?: return@LaunchedEffect
         val nextExpireAt = snapshot.items
             .asSequence()
             .filter { it.status == ItemStatus.ACTIVE && it.expiresAt != null }
             .mapNotNull { it.expiresAt }
             .minOrNull()
-        if (nextExpireAt != null) {
-            val wait = (nextExpireAt - System.currentTimeMillis()).coerceAtLeast(0L)
+        val nextPurgeAt = snapshot.items
+            .asSequence()
+            .mapNotNull { it.purgeAtMillis(loadedPolicy.durationMillis) }
+            .minOrNull()
+        val nextEventAt = listOfNotNull(nextExpireAt, nextPurgeAt).minOrNull()
+        if (nextEventAt != null) {
+            val wait = (nextEventAt - System.currentTimeMillis()).coerceAtLeast(0L)
             delay(wait + 150L)
-            repository.reconcileExpiredItems()
+            repository.reconcileExpiredItems(archiveRetentionMillis = loadedPolicy.durationMillis)
             nowMillis = System.currentTimeMillis()
         }
     }
@@ -243,7 +278,8 @@ fun StowMainScreen(
     LaunchedEffect(pendingRoute?.id) {
         val cmd = pendingRoute ?: return@LaunchedEffect
         val now = System.currentTimeMillis()
-        val latest = repository.reconcileExpiredItems(now)
+        val policy = archiveRetentionState ?: preferencesStore.archiveRetentionFlow.first()
+        val latest = repository.reconcileExpiredItems(now, policy.durationMillis)
         nowMillis = now
         var invalidShortcutMessage: String? = null
         when (cmd.action) {
@@ -282,36 +318,109 @@ fun StowMainScreen(
     }
 
     val query = searchQuery.trim().lowercase()
-    val filteredActive = remember(snapshot.items, query, nowMillis) {
+    val activeBaseItems = remember(snapshot.items, nowMillis) {
         snapshot.items
             .filter { !it.isEncrypted && it.status == ItemStatus.ACTIVE && !it.isExpiredAt(nowMillis) }
-            .filter { item -> matchesQuery(item, query) }
             .sortedWith(
                 compareByDescending<StowItem> { it.isPinned }
                     .thenByDescending { it.createdAt }
             )
     }
-    val filteredArchive = remember(snapshot.items, query, nowMillis) {
+    val activeSearchMatched = remember(activeBaseItems, query) {
+        activeBaseItems.filter { item -> matchesQuery(item, query) }
+    }
+    val effectiveActiveRemarkFilter = remember(activeRemarkFilterKey, activeBaseItems) {
+        RemarkOrganizer.resolveEffectiveFilter(
+            RemarkFilter.fromStateKey(activeRemarkFilterKey),
+            activeBaseItems
+        )
+    }
+    LaunchedEffect(effectiveActiveRemarkFilter, activeRemarkFilterKey) {
+        val resolvedKey = effectiveActiveRemarkFilter.toStateKey()
+        if (resolvedKey != activeRemarkFilterKey) {
+            activeRemarkFilterKey = resolvedKey
+        }
+    }
+    val activeCategoryBar = remember(activeSearchMatched, effectiveActiveRemarkFilter) {
+        RemarkOrganizer.buildCategoryBar(activeSearchMatched, effectiveActiveRemarkFilter)
+    }
+    val filteredActive = remember(activeSearchMatched, effectiveActiveRemarkFilter) {
+        RemarkOrganizer.filterByRemark(activeSearchMatched, effectiveActiveRemarkFilter)
+    }
+    val activeGroups = remember(filteredActive) {
+        RemarkOrganizer.groupByRemark(filteredActive)
+    }
+    val showActiveRemarkBar = activeBaseItems.isNotEmpty() &&
+        (activeBaseItems.any { normalizeRemark(it.remark) != null } || activeGroupedByRemark)
+
+    LaunchedEffect(effectiveActiveRemarkFilter, activeGroupedByRemark, query) {
+        activeListState.scrollToItem(0)
+    }
+
+    val filteredArchive = remember(snapshot.items, query, nowMillis, archiveRetentionState) {
+        val purgeMillis = archiveRetentionState?.durationMillis
         snapshot.items
-            .filter { !it.isEncrypted && (it.status != ItemStatus.ACTIVE || it.isExpiredAt(nowMillis)) }
+            .filter {
+                !it.isEncrypted &&
+                    (it.status != ItemStatus.ACTIVE || it.isExpiredAt(nowMillis)) &&
+                    !it.shouldPurgeArchivedAt(nowMillis, purgeMillis)
+            }
             .filter { item -> matchesQuery(item, query) }
             .sortedByDescending { it.completedAt ?: it.archivedAt ?: it.updatedAt }
     }
     val encryptedItemCount = remember(snapshot.items) {
         snapshot.items.count { it.isEncrypted }
     }
-    val filteredVault = remember(snapshot.items, query, isVaultUnlocked) {
+    val vaultBaseItems = remember(snapshot.items, isVaultUnlocked) {
         if (!isVaultUnlocked) {
             emptyList()
         } else {
             snapshot.items
                 .filter { it.isEncrypted }
-                .filter { item -> matchesQuery(item, query) }
                 .sortedWith(
                     compareByDescending<StowItem> { it.isPinned }
                         .thenByDescending { it.createdAt }
                 )
         }
+    }
+    val vaultSearchMatched = remember(vaultBaseItems, query) {
+        vaultBaseItems.filter { item -> matchesQuery(item, query) }
+    }
+    val effectiveVaultRemarkFilter = remember(vaultRemarkFilterKey, vaultBaseItems) {
+        RemarkOrganizer.resolveEffectiveFilter(
+            RemarkFilter.fromStateKey(vaultRemarkFilterKey),
+            vaultBaseItems
+        )
+    }
+    LaunchedEffect(effectiveVaultRemarkFilter, vaultRemarkFilterKey) {
+        val resolvedKey = effectiveVaultRemarkFilter.toStateKey()
+        if (resolvedKey != vaultRemarkFilterKey) {
+            vaultRemarkFilterKey = resolvedKey
+        }
+    }
+    val vaultCategoryBar = remember(vaultSearchMatched, effectiveVaultRemarkFilter) {
+        RemarkOrganizer.buildCategoryBar(vaultSearchMatched, effectiveVaultRemarkFilter)
+    }
+    val filteredVault = remember(vaultSearchMatched, effectiveVaultRemarkFilter) {
+        RemarkOrganizer.filterByRemark(vaultSearchMatched, effectiveVaultRemarkFilter)
+    }
+    val vaultGroups = remember(filteredVault) {
+        RemarkOrganizer.groupByRemark(filteredVault)
+    }
+    val showVaultRemarkBar = vaultBaseItems.isNotEmpty() &&
+        (vaultBaseItems.any { normalizeRemark(it.remark) != null } || vaultGroupedByRemark)
+
+    LaunchedEffect(effectiveVaultRemarkFilter, vaultGroupedByRemark, query, isVaultUnlocked) {
+        if (isVaultUnlocked) {
+            vaultListState.scrollToItem(0)
+        }
+    }
+
+    val normalSuggestedRemarks = remember(snapshot.items) {
+        RemarkOrganizer.suggestRemarks(snapshot.items.filter { !it.isEncrypted })
+    }
+    val vaultSuggestedRemarks = remember(vaultBaseItems, isVaultUnlocked) {
+        if (!isVaultUnlocked) emptyList() else RemarkOrganizer.suggestRemarks(vaultBaseItems)
     }
 
     fun copyItem(item: StowItem) {
@@ -488,9 +597,9 @@ fun StowMainScreen(
             // 三页切换 Pill（待用 / 已收走 / 加密区）
             SegmentedTabBar(
                 activeTab = activeTab,
-                activeCount = filteredActive.size,
+                activeCount = activeSearchMatched.size,
                 archiveCount = filteredArchive.size,
-                vaultCount = if (isVaultUnlocked) filteredVault.size else null,
+                vaultCount = if (isVaultUnlocked) vaultSearchMatched.size else null,
                 isVaultUnlocked = isVaultUnlocked,
                 onSelect = { activeTab = it }
             )
@@ -556,10 +665,23 @@ fun StowMainScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
+                        if (showVaultRemarkBar) {
+                            RemarkFilterAndGroupBar(
+                                model = vaultCategoryBar,
+                                selectedFilter = effectiveVaultRemarkFilter,
+                                isGrouped = vaultGroupedByRemark,
+                                onSelectFilter = { filter -> vaultRemarkFilterKey = filter.toStateKey() },
+                                onToggleGrouped = { vaultGroupedByRemark = !vaultGroupedByRemark }
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+
                         if (filteredVault.isEmpty()) {
                             EmptyStateView(
                                 tab = MainTab.VAULT,
                                 hasSearchQuery = query.isNotEmpty(),
+                                hasRemarkFilter = effectiveVaultRemarkFilter != RemarkFilter.All,
+                                onClearRemarkFilter = { vaultRemarkFilterKey = "" },
                                 onCreateClick = {
                                     composerForEncrypted = true
                                     composerDraftViewModel.resetDraft(RetentionPolicy.KEEP)
@@ -568,45 +690,104 @@ fun StowMainScreen(
                             )
                         } else {
                             LazyColumn(
+                                state = vaultListState,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 96.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                items(filteredVault, key = { it.id }) { item ->
-                                    ActiveStowCard(
-                                        item = item,
-                                        isWidgetShortcut = false,
-                                        isEncryptedCard = true,
-                                        nowMillis = nowMillis,
-                                        attachmentFile = repository.attachmentFile(item.imageFileName),
-                                        onOpenDetail = { detailItemId = item.id },
-                                        onCopy = { copyItem(item) },
-                                        onViewImage = { fullScreenImageFileName = item.imageFileName },
-                                        onComplete = { deleteConfirmItemId = item.id },
-                                        onTogglePin = {
-                                            scope.launch {
-                                                val res = repository.togglePin(item.id)
-                                                if (res is MutationResult.Failure) {
-                                                    snackbarHostState.showSnackbar(res.message)
+                                if (vaultGroupedByRemark) {
+                                    vaultGroups.forEach { group ->
+                                        val collapsed = group.key in vaultCollapsedGroupKeys
+                                        item(key = "vault_header_${group.key}") {
+                                            RemarkGroupHeader(
+                                                group = group,
+                                                collapsed = collapsed,
+                                                onToggleCollapse = {
+                                                    vaultCollapsedGroupKeys = if (collapsed) {
+                                                        vaultCollapsedGroupKeys - group.key
+                                                    } else {
+                                                        vaultCollapsedGroupKeys + group.key
+                                                    }
                                                 }
+                                            )
+                                        }
+                                        if (!collapsed) {
+                                            items(group.items, key = { it.id }) { item ->
+                                                ActiveStowCard(
+                                                    item = item,
+                                                    isWidgetShortcut = false,
+                                                    isEncryptedCard = true,
+                                                    nowMillis = nowMillis,
+                                                    attachmentFile = repository.attachmentFile(item.imageFileName),
+                                                    onOpenDetail = { detailItemId = item.id },
+                                                    onCopy = { copyItem(item) },
+                                                    onViewImage = { fullScreenImageFileName = item.imageFileName },
+                                                    onComplete = { deleteConfirmItemId = item.id },
+                                                    onTogglePin = {
+                                                        scope.launch {
+                                                            val res = repository.togglePin(item.id)
+                                                            if (res is MutationResult.Failure) {
+                                                                snackbarHostState.showSnackbar(res.message)
+                                                            }
+                                                        }
+                                                    },
+                                                    onToggleWidgetShortcut = {},
+                                                    onChangeRetention = { retentionEditItemId = item.id },
+                                                    onEditText = { textEditItemId = item.id },
+                                                    onRequestDelete = { deleteConfirmItemId = item.id }
+                                                )
                                             }
-                                        },
-                                        onToggleWidgetShortcut = {},
-                                        onChangeRetention = { retentionEditItemId = item.id },
-                                        onEditText = { textEditItemId = item.id },
-                                        onRequestDelete = { deleteConfirmItemId = item.id }
-                                    )
+                                        }
+                                    }
+                                } else {
+                                    items(filteredVault, key = { it.id }) { item ->
+                                        ActiveStowCard(
+                                            item = item,
+                                            isWidgetShortcut = false,
+                                            isEncryptedCard = true,
+                                            nowMillis = nowMillis,
+                                            attachmentFile = repository.attachmentFile(item.imageFileName),
+                                            onOpenDetail = { detailItemId = item.id },
+                                            onCopy = { copyItem(item) },
+                                            onViewImage = { fullScreenImageFileName = item.imageFileName },
+                                            onComplete = { deleteConfirmItemId = item.id },
+                                            onTogglePin = {
+                                                scope.launch {
+                                                    val res = repository.togglePin(item.id)
+                                                    if (res is MutationResult.Failure) {
+                                                        snackbarHostState.showSnackbar(res.message)
+                                                    }
+                                                }
+                                            },
+                                            onToggleWidgetShortcut = {},
+                                            onChangeRetention = { retentionEditItemId = item.id },
+                                            onEditText = { textEditItemId = item.id },
+                                            onRequestDelete = { deleteConfirmItemId = item.id }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            } else {
-                val displayedItems = if (activeTab == MainTab.ACTIVE) filteredActive else filteredArchive
-                if (displayedItems.isEmpty()) {
+            } else if (activeTab == MainTab.ACTIVE) {
+                if (showActiveRemarkBar) {
+                    RemarkFilterAndGroupBar(
+                        model = activeCategoryBar,
+                        selectedFilter = effectiveActiveRemarkFilter,
+                        isGrouped = activeGroupedByRemark,
+                        onSelectFilter = { filter -> activeRemarkFilterKey = filter.toStateKey() },
+                        onToggleGrouped = { activeGroupedByRemark = !activeGroupedByRemark }
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                if (filteredActive.isEmpty()) {
                     EmptyStateView(
-                        tab = activeTab,
+                        tab = MainTab.ACTIVE,
                         hasSearchQuery = query.isNotEmpty(),
+                        hasRemarkFilter = effectiveActiveRemarkFilter != RemarkFilter.All,
+                        onClearRemarkFilter = { activeRemarkFilterKey = "" },
                         onCreateClick = {
                             composerForEncrypted = false
                             showComposerSheet = true
@@ -614,12 +795,68 @@ fun StowMainScreen(
                     )
                 } else {
                     LazyColumn(
+                        state = activeListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(displayedItems, key = { it.id }) { item ->
-                            if (activeTab == MainTab.ACTIVE) {
+                        if (activeGroupedByRemark) {
+                            activeGroups.forEach { group ->
+                                val collapsed = group.key in activeCollapsedGroupKeys
+                                item(key = "active_header_${group.key}") {
+                                    RemarkGroupHeader(
+                                        group = group,
+                                        collapsed = collapsed,
+                                        onToggleCollapse = {
+                                            activeCollapsedGroupKeys = if (collapsed) {
+                                                activeCollapsedGroupKeys - group.key
+                                            } else {
+                                                activeCollapsedGroupKeys + group.key
+                                            }
+                                        }
+                                    )
+                                }
+                                if (!collapsed) {
+                                    items(group.items, key = { it.id }) { item ->
+                                        ActiveStowCard(
+                                            item = item,
+                                            isWidgetShortcut = snapshot.widgetShortcutItemId == item.id,
+                                            isEncryptedCard = false,
+                                            nowMillis = nowMillis,
+                                            attachmentFile = repository.attachmentFile(item.imageFileName),
+                                            onOpenDetail = { detailItemId = item.id },
+                                            onCopy = { copyItem(item) },
+                                            onViewImage = { fullScreenImageFileName = item.imageFileName },
+                                            onComplete = { completeItem(item) },
+                                            onTogglePin = {
+                                                scope.launch {
+                                                    val res = repository.togglePin(item.id)
+                                                    if (res is MutationResult.Failure) {
+                                                        snackbarHostState.showSnackbar(res.message)
+                                                    }
+                                                }
+                                            },
+                                            onToggleWidgetShortcut = {
+                                                scope.launch {
+                                                    val nextId = if (snapshot.widgetShortcutItemId == item.id) null else item.id
+                                                    val res = repository.setWidgetShortcut(nextId)
+                                                    when (res) {
+                                                        is MutationResult.Success -> snackbarHostState.showSnackbar(
+                                                            if (nextId != null) "已放到桌面卡片" else "已从桌面卡片移除"
+                                                        )
+                                                        is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                                                    }
+                                                }
+                                            },
+                                            onChangeRetention = { retentionEditItemId = item.id },
+                                            onEditText = { textEditItemId = item.id },
+                                            onRequestDelete = { deleteConfirmItemId = item.id }
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(filteredActive, key = { it.id }) { item ->
                                 ActiveStowCard(
                                     item = item,
                                     isWidgetShortcut = snapshot.widgetShortcutItemId == item.id,
@@ -654,24 +891,92 @@ fun StowMainScreen(
                                     onEditText = { textEditItemId = item.id },
                                     onRequestDelete = { deleteConfirmItemId = item.id }
                                 )
-                            } else {
-                                ArchiveStowCard(
-                                    item = item,
-                                    attachmentFile = repository.attachmentFile(item.imageFileName),
-                                    onOpenDetail = { detailItemId = item.id },
-                                    onViewImage = { fullScreenImageFileName = item.imageFileName },
-                                    onRestore = {
-                                        scope.launch {
-                                            val res = repository.restoreToActive(item.id)
-                                            when (res) {
-                                                is MutationResult.Success -> snackbarHostState.showSnackbar("已放回待用，重新开始计时")
-                                                is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
-                                            }
-                                        }
-                                    },
-                                    onRequestDelete = { deleteConfirmItemId = item.id }
-                                )
                             }
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.subtleSurface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (archiveRetention == ArchiveRetentionPolicy.NEVER) {
+                                    "已收走的内容不会自动删除"
+                                } else {
+                                    "已收走满 ${archiveRetention.label}后自动彻底删除"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(
+                            onClick = { showArchiveRetentionDialog = true },
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Text("调整")
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (filteredArchive.isEmpty()) {
+                    EmptyStateView(
+                        tab = MainTab.ARCHIVE,
+                        hasSearchQuery = query.isNotEmpty(),
+                        archiveRetention = archiveRetention,
+                        onCreateClick = {
+                            composerForEncrypted = false
+                            showComposerSheet = true
+                        }
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(filteredArchive, key = { it.id }) { item ->
+                            ArchiveStowCard(
+                                item = item,
+                                archiveRetention = archiveRetention,
+                                nowMillis = nowMillis,
+                                attachmentFile = repository.attachmentFile(item.imageFileName),
+                                onOpenDetail = { detailItemId = item.id },
+                                onViewImage = { fullScreenImageFileName = item.imageFileName },
+                                onRestore = {
+                                    scope.launch {
+                                        val res = repository.restoreToActive(item.id)
+                                        when (res) {
+                                            is MutationResult.Success -> snackbarHostState.showSnackbar("已放回待用，重新开始计时")
+                                            is MutationResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                                        }
+                                    }
+                                },
+                                onRequestDelete = { deleteConfirmItemId = item.id }
+                            )
                         }
                     }
                 }
@@ -686,6 +991,7 @@ fun StowMainScreen(
             draftViewModel = composerDraftViewModel,
             defaultRetention = effectiveRetention,
             isEncrypted = composerForEncrypted,
+            existingRemarks = if (composerForEncrypted) vaultSuggestedRemarks else normalSuggestedRemarks,
             onDismiss = {
                 composerDraftViewModel.resetDraft(defaultRetention)
                 showComposerSheet = false
@@ -698,6 +1004,11 @@ fun StowMainScreen(
                 composerForEncrypted = false
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 scope.launch {
+                    if (savedEncrypted) {
+                        vaultListState.scrollToItem(0)
+                    } else {
+                        activeListState.scrollToItem(0)
+                    }
                     snackbarHostState.showSnackbar(if (savedEncrypted) "已放入加密暂放区" else "已放入待用")
                 }
             }
@@ -717,6 +1028,11 @@ fun StowMainScreen(
             onViewImage = {
                 detailItemId = null
                 fullScreenImageFileName = detailItem.imageFileName
+            },
+            onEdit = {
+                val id = detailItem.id
+                detailItemId = null
+                textEditItemId = id
             },
             onComplete = {
                 detailItemId = null
@@ -801,17 +1117,24 @@ fun StowMainScreen(
         )
     }
 
-    // 编辑文本弹窗
+    // 编辑文本与备注弹窗
     val editTarget = textEditItemId?.let { id -> snapshot.items.firstOrNull { it.id == id } }
     if (editTarget != null) {
         EditItemTextDialog(
             item = editTarget,
+            existingRemarks = if (editTarget.isEncrypted) vaultSuggestedRemarks else normalSuggestedRemarks,
             onDismiss = { textEditItemId = null },
-            onSave = { newText, useRaw ->
+            onSave = { newText, newRemark, useRaw ->
                 val id = editTarget.id
                 textEditItemId = null
                 scope.launch {
-                    val res = repository.updateItemText(id, newText, useRaw)
+                    val res = repository.updateItemText(
+                        itemId = id,
+                        newRawText = newText,
+                        useRawTextAsCopyTarget = useRaw,
+                        remark = newRemark,
+                        updateRemark = true
+                    )
                     if (res is MutationResult.Failure) {
                         snackbarHostState.showSnackbar(res.message)
                     }
@@ -865,14 +1188,90 @@ fun StowMainScreen(
         )
     }
 
+    // 调整已收走回收时间弹窗
+    if (showArchiveRetentionDialog) {
+        AlertDialog(
+            onDismissRequest = { showArchiveRetentionDialog = false },
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("已收走回收时间") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "到期或手动收走的条目超过该时间后，会自动彻底删除（包含附带图片）。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                    ArchiveRetentionPolicy.entries.forEach { policy ->
+                        val selected = archiveRetention == policy
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else colors.subtleSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable {
+                                    showArchiveRetentionDialog = false
+                                    scope.launch {
+                                        preferencesStore.setArchiveRetention(policy)
+                                        repository.reconcileExpiredItems(archiveRetentionMillis = policy.durationMillis)
+                                        nowMillis = System.currentTimeMillis()
+                                        snackbarHostState.showSnackbar(
+                                            if (policy == ArchiveRetentionPolicy.NEVER) {
+                                                "已改为不自动删除"
+                                            } else {
+                                                "已收走满 ${policy.label}后将自动彻底删除"
+                                            }
+                                        )
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(policy.label, color = colors.textPrimary)
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = "当前选中",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showArchiveRetentionDialog = false }) { Text("关闭") }
+            }
+        )
+    }
+
     // 设置与说明 Sheet
     if (showSettingsSheet) {
         SettingsBottomSheet(
             defaultRetention = defaultRetention,
+            archiveRetention = archiveRetention,
             isLockEnabled = lockConfig.isValidConfigured,
             isVaultUnlocked = isVaultUnlocked,
             onRetentionSelect = { policy ->
                 scope.launch { preferencesStore.setDefaultRetention(policy) }
+            },
+            onArchiveRetentionSelect = { policy ->
+                scope.launch {
+                    preferencesStore.setArchiveRetention(policy)
+                    repository.reconcileExpiredItems(archiveRetentionMillis = policy.durationMillis)
+                    nowMillis = System.currentTimeMillis()
+                    snackbarHostState.showSnackbar(
+                        if (policy == ArchiveRetentionPolicy.NEVER) {
+                            "已改为不自动删除"
+                        } else {
+                            "已收走满 ${policy.label}后将自动彻底删除"
+                        }
+                    )
+                }
             },
             onSetupLock = {
                 showSettingsSheet = false
@@ -1186,7 +1585,7 @@ private fun ActiveStowCard(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("编辑内容") },
+                            text = { Text("编辑内容与备注") },
                             onClick = {
                                 menuExpanded = false
                                 onEditText()
@@ -1203,79 +1602,74 @@ private fun ActiveStowCard(
                 }
             }
 
-            // 内容主体（大字模式下优先保住码值，绝不单行省略截断取件码/车位）
-            val showPrimary = !item.useRawTextAsCopyTarget && !item.primaryValue.isNullOrBlank()
-            when {
-                showPrimary && (item.kind == ItemKind.PICKUP_CODE || item.kind == ItemKind.PARKING) -> {
-                    Text(
-                        text = item.primaryValue!!,
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontSize = 26.sp,
-                            lineHeight = 34.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = colors.textPrimary
-                    )
-                    if (!item.secondaryHint.isNullOrBlank()) {
-                        Text(
-                            text = item.secondaryHint,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.textSecondary
-                        )
-                    }
-                    if (item.rawText.isNotBlank() && item.rawText != item.primaryValue) {
-                        Text(
-                            text = item.rawText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                showPrimary && item.kind == ItemKind.LINK -> {
-                    Text(
-                        text = item.secondaryHint ?: "网页链接",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = item.primaryValue!!,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.linkTint,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                else -> {
-                    if (item.rawText.isNotBlank()) {
-                        Text(
-                            text = item.rawText,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.textPrimary,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
+            // 内容主体：有图片时采用「左图右文」布局，无图片时常规展示
+            val normalizedRemark = normalizeRemark(item.remark)
+            val hasTextContent = item.rawText.isNotBlank() ||
+                (!item.useRawTextAsCopyTarget && !item.primaryValue.isNullOrBlank())
 
-            // 图片缩略图（若有）
             if (item.imageFileName != null) {
-                LocalImagePreview(
-                    file = attachmentFile,
-                    contentDescription = "暂放图片缩略图",
-                    maxEdgePx = 720,
-                    contentScale = ContentScale.Crop,
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(148.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onViewImage)
-                )
+                        .padding(end = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.subtleSurface,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .size(92.dp)
+                            .clickable(onClick = onViewImage)
+                    ) {
+                        LocalImagePreview(
+                            file = attachmentFile,
+                            contentDescription = "暂放图片缩略图",
+                            maxEdgePx = 420,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 92.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (hasTextContent) {
+                            StowCardTextContent(item = item, compactForThumbnail = true)
+                            if (normalizedRemark != null) {
+                                RemarkBadge(remark = normalizedRemark)
+                            }
+                        } else {
+                            if (normalizedRemark != null) {
+                                RemarkBadge(remark = normalizedRemark)
+                            } else {
+                                Text(
+                                    text = "图片暂放",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "点左侧缩略图查看大图",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            } else {
+                StowCardTextContent(item = item, compactForThumbnail = false)
+                if (normalizedRemark != null) {
+                    RemarkBadge(remark = normalizedRemark)
+                }
             }
 
             // 底部主操作区（>= 48dp）
@@ -1360,8 +1754,76 @@ private fun ActiveStowCard(
 }
 
 @Composable
+private fun StowCardTextContent(
+    item: StowItem,
+    compactForThumbnail: Boolean
+) {
+    val colors = LocalStowColors.current
+    val showPrimary = !item.useRawTextAsCopyTarget && !item.primaryValue.isNullOrBlank()
+    when {
+        showPrimary && (item.kind == ItemKind.PICKUP_CODE || item.kind == ItemKind.PARKING) -> {
+            Text(
+                text = item.primaryValue!!,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontSize = if (compactForThumbnail) 22.sp else 26.sp,
+                    lineHeight = if (compactForThumbnail) 28.sp else 34.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = colors.textPrimary
+            )
+            if (!item.secondaryHint.isNullOrBlank()) {
+                Text(
+                    text = item.secondaryHint,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textSecondary
+                )
+            }
+            if (item.rawText.isNotBlank() && item.rawText != item.primaryValue) {
+                Text(
+                    text = item.rawText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        showPrimary && item.kind == ItemKind.LINK -> {
+            Text(
+                text = item.secondaryHint ?: "网页链接",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = item.primaryValue!!,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.linkTint,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        else -> {
+            if (item.rawText.isNotBlank()) {
+                Text(
+                    text = item.rawText,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.textPrimary,
+                    maxLines = if (compactForThumbnail) 3 else 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ArchiveStowCard(
     item: StowItem,
+    archiveRetention: ArchiveRetentionPolicy,
+    nowMillis: Long,
     attachmentFile: File?,
     onOpenDetail: () -> Unit,
     onViewImage: () -> Unit,
@@ -1370,7 +1832,12 @@ private fun ArchiveStowCard(
 ) {
     val colors = LocalStowColors.current
     val statusLabel = if (item.status == ItemStatus.COMPLETED) "手动收走" else "到期收走"
-    val timeStamp = item.completedAt ?: item.archivedAt ?: item.updatedAt
+    val timeStamp = item.archivedSinceMillis()
+    val purgeCountdown = TimeFormatters.formatArchivePurgeRemaining(
+        purgeAt = item.purgeAtMillis(archiveRetention.durationMillis),
+        nowMillis = nowMillis
+    )
+    val metaLine = if (purgeCountdown.isNotEmpty()) "$statusLabel · $purgeCountdown" else statusLabel
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -1391,15 +1858,19 @@ private fun ArchiveStowCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     KindPill(kind = item.kind)
                     Text(
-                        text = statusLabel,
+                        text = metaLine,
                         style = MaterialTheme.typography.labelMedium,
-                        color = colors.textSecondary
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = TimeFormatters.formatShortDateTime(timeStamp),
                     style = MaterialTheme.typography.labelMedium,
@@ -1407,27 +1878,80 @@ private fun ArchiveStowCard(
                 )
             }
 
-            val summary = item.copyableText() ?: "图片附件"
-            Text(
-                text = summary,
-                style = MaterialTheme.typography.bodyLarge,
-                color = colors.textPrimary,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-
+            val copyableSummary = item.copyableText()
+            val normalizedRemark = normalizeRemark(item.remark)
             if (item.imageFileName != null) {
-                LocalImagePreview(
-                    file = attachmentFile,
-                    contentDescription = "已归档图片缩略图",
-                    maxEdgePx = 600,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(120.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onViewImage)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.subtleSurface,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .size(76.dp)
+                            .clickable(onClick = onViewImage)
+                    ) {
+                        LocalImagePreview(
+                            file = attachmentFile,
+                            contentDescription = "已归档图片缩略图",
+                            maxEdgePx = 360,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 76.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (!copyableSummary.isNullOrBlank()) {
+                            Text(
+                                text = copyableSummary,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.textPrimary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (normalizedRemark != null) {
+                                RemarkBadge(remark = normalizedRemark)
+                            }
+                        } else {
+                            if (normalizedRemark != null) {
+                                RemarkBadge(remark = normalizedRemark)
+                            } else {
+                                Text(
+                                    text = "图片附件",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "点左侧缩略图查看大图",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = copyableSummary ?: "图片附件",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.textPrimary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
                 )
+                if (normalizedRemark != null) {
+                    RemarkBadge(remark = normalizedRemark)
+                }
             }
 
             Row(
@@ -1500,6 +2024,9 @@ private fun KindPill(kind: ItemKind) {
 private fun EmptyStateView(
     tab: MainTab,
     hasSearchQuery: Boolean,
+    hasRemarkFilter: Boolean = false,
+    archiveRetention: ArchiveRetentionPolicy = ArchiveRetentionPolicy.DAYS_7,
+    onClearRemarkFilter: (() -> Unit)? = null,
     onCreateClick: () -> Unit
 ) {
     val colors = LocalStowColors.current
@@ -1516,6 +2043,8 @@ private fun EmptyStateView(
         ) {
             Text(
                 text = when {
+                    hasRemarkFilter && hasSearchQuery -> "这个备注下没找到匹配内容"
+                    hasRemarkFilter -> "这个备注下暂时没有条目"
                     hasSearchQuery -> "没找到相关内容"
                     tab == MainTab.ACTIVE -> "还没有待用内容"
                     tab == MainTab.VAULT -> "加密暂放区还是空的"
@@ -1526,15 +2055,26 @@ private fun EmptyStateView(
             )
             Text(
                 text = when {
+                    hasRemarkFilter -> "可以切回「全部」查看所有条目。"
                     hasSearchQuery -> "换个词搜搜看"
                     tab == MainTab.ACTIVE -> "取件码、车位号、临时链接或截图，用完就丢的东西可以先放这。其他应用里也能点「分享」直接存进来。"
                     tab == MainTab.VAULT -> "敏感的备忘、链接或图片都可以放这，只有输入密码后才能查看、添加或删除。"
-                    else -> "手动收走或到期的记录都会留在这，不会自动删掉。"
+                    archiveRetention == ArchiveRetentionPolicy.NEVER -> "手动收走或到期的记录会留在这，目前不会自动删除。"
+                    else -> "手动收走或到期的记录会先留在这，满 ${archiveRetention.label}后自动彻底删除。"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary
             )
-            if (!hasSearchQuery && (tab == MainTab.ACTIVE || tab == MainTab.VAULT)) {
+            if (hasRemarkFilter && onClearRemarkFilter != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onClearRemarkFilter,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("查看全部")
+                }
+            } else if (!hasSearchQuery && (tab == MainTab.ACTIVE || tab == MainTab.VAULT)) {
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedButton(
                     onClick = onCreateClick,
@@ -1554,6 +2094,7 @@ private fun ComposerModalSheet(
     draftViewModel: ComposerDraftViewModel,
     defaultRetention: RetentionPolicy,
     isEncrypted: Boolean = false,
+    existingRemarks: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onSaved: () -> Unit
 ) {
@@ -1620,6 +2161,9 @@ private fun ComposerModalSheet(
                 onRemoveImageClick = draftViewModel::removeOrAbandonImage,
                 onDismiss = onDismiss,
                 onSaveClick = { draftViewModel.save(isEncrypted = isEncrypted, onSuccess = onSaved) },
+                remark = draft.remark,
+                onRemarkChange = draftViewModel::updateRemark,
+                existingRemarks = existingRemarks,
                 saveEnabledOverride = draft.canSave,
                 retentionOptions = if (isEncrypted) {
                     listOf(
@@ -1658,6 +2202,7 @@ private fun ItemDetailSheet(
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
     onViewImage: () -> Unit,
+    onEdit: () -> Unit,
     onComplete: () -> Unit,
     onRestore: () -> Unit,
     onRequestDelete: () -> Unit
@@ -1707,6 +2252,22 @@ private fun ItemDetailSheet(
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textSecondary
                 )
+            }
+
+            val normalizedRemark = normalizeRemark(item.remark)
+            if (normalizedRemark != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "备注",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary
+                    )
+                    RemarkBadge(remark = normalizedRemark)
+                }
             }
 
             val copyable = item.copyableText()
@@ -1768,6 +2329,17 @@ private fun ItemDetailSheet(
                         .clip(RoundedCornerShape(16.dp))
                         .clickable(onClick = onViewImage)
                 )
+            }
+
+            if (item.isEncrypted || item.status == ItemStatus.ACTIVE) {
+                TextButton(
+                    onClick = onEdit,
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .heightIn(min = 44.dp)
+                ) {
+                    Text("编辑内容与备注")
+                }
             }
 
             Row(
@@ -1871,25 +2443,36 @@ private fun FullScreenImageDialog(
 @Composable
 private fun EditItemTextDialog(
     item: StowItem,
+    existingRemarks: List<String>,
     onDismiss: () -> Unit,
-    onSave: (String, Boolean) -> Unit
+    onSave: (String, String, Boolean) -> Unit
 ) {
     var text by rememberSaveable(item.id) { mutableStateOf(item.rawText) }
+    var remark by rememberSaveable(item.id) { mutableStateOf(item.remark.orEmpty()) }
     var useRaw by rememberSaveable(item.id) { mutableStateOf(item.useRawTextAsCopyTarget) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("编辑内容") },
+        title = { Text("编辑内容与备注") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
+                    label = { Text("内容") },
                     minLines = 3,
                     maxLines = 6,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
+                )
+                RemarkInputSection(
+                    remark = remark,
+                    onRemarkChange = { remark = it },
+                    existingRemarks = existingRemarks
                 )
                 TextButton(
                     onClick = { useRaw = !useRaw },
@@ -1901,7 +2484,7 @@ private fun EditItemTextDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(text, useRaw) },
+                onClick = { onSave(text, remark, useRaw) },
                 enabled = text.isNotBlank() || item.imageFileName != null
             ) {
                 Text("保存")
@@ -1917,9 +2500,11 @@ private fun EditItemTextDialog(
 @Composable
 private fun SettingsBottomSheet(
     defaultRetention: RetentionPolicy,
+    archiveRetention: ArchiveRetentionPolicy,
     isLockEnabled: Boolean,
     isVaultUnlocked: Boolean,
     onRetentionSelect: (RetentionPolicy) -> Unit,
+    onArchiveRetentionSelect: (ArchiveRetentionPolicy) -> Unit,
     onSetupLock: () -> Unit,
     onChangePassword: () -> Unit,
     onChangeSecurityQuestions: () -> Unit,
@@ -2090,6 +2675,48 @@ private fun SettingsBottomSheet(
                 }
             }
 
+            Text(
+                text = "已收走默认回收时间",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textSecondary
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ArchiveRetentionPolicy.entries.forEach { policy ->
+                    val selected = archiveRetention == policy
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else colors.subtleSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { onArchiveRetentionSelect(policy) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (policy == ArchiveRetentionPolicy.NEVER) {
+                                    policy.label
+                                } else {
+                                    "满 ${policy.label}后自动彻底删除"
+                                },
+                                color = colors.textPrimary
+                            )
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = "已选中",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.subtleSurface,
@@ -2107,7 +2734,7 @@ private fun SettingsBottomSheet(
                     Text(
                         text = "这个应用没有联网权限，所有内容只存在本机，也不参与系统云备份。\n" +
                             "不会后台读你的剪贴板、短信或其他应用通知。\n" +
-                            "到期的条目会自动移进「已收走」，不会悄悄删掉，只有你手动删除时才会清掉。\n" +
+                            "到期的条目会先移进「已收走」，满你设定的回收时间（默认 7 天）后自动彻底删除，你也可以在设置里改为不自动删除。\n" +
                             "平时在其他应用里点「分享 → 存入暂放」就能快速存进来，也可以在桌面添加 4×2 快捷卡片。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary
@@ -2128,5 +2755,6 @@ private fun matchesQuery(item: StowItem, lowerQuery: String): Boolean {
     return item.rawText.lowercase().contains(lowerQuery) ||
         (item.primaryValue?.lowercase()?.contains(lowerQuery) == true) ||
         (item.secondaryHint?.lowercase()?.contains(lowerQuery) == true) ||
+        (item.remark?.lowercase()?.contains(lowerQuery) == true) ||
         item.kind.label.contains(lowerQuery)
 }

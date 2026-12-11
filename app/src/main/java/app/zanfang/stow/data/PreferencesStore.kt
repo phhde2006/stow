@@ -17,6 +17,7 @@ class PreferencesStore(private val context: Context) {
 
     private object Keys {
         val DEFAULT_RETENTION = stringPreferencesKey("default_retention")
+        val ARCHIVE_RETENTION = stringPreferencesKey("archive_retention")
     }
 
     val defaultRetentionFlow: Flow<RetentionPolicy> =
@@ -25,9 +26,21 @@ class PreferencesStore(private val context: Context) {
             RetentionPolicy.entries.firstOrNull { it.name == raw } ?: RetentionPolicy.HOURS_24
         }
 
+    val archiveRetentionFlow: Flow<ArchiveRetentionPolicy> =
+        context.stowPreferencesDataStore.data.map { prefs ->
+            val raw = prefs[Keys.ARCHIVE_RETENTION]
+            ArchiveRetentionPolicy.entries.firstOrNull { it.name == raw } ?: ArchiveRetentionPolicy.DAYS_7
+        }
+
     suspend fun setDefaultRetention(policy: RetentionPolicy) {
         context.stowPreferencesDataStore.edit { prefs ->
             prefs[Keys.DEFAULT_RETENTION] = policy.name
+        }
+    }
+
+    suspend fun setArchiveRetention(policy: ArchiveRetentionPolicy) {
+        context.stowPreferencesDataStore.edit { prefs ->
+            prefs[Keys.ARCHIVE_RETENTION] = policy.name
         }
     }
 }

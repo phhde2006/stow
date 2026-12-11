@@ -21,6 +21,7 @@ import java.util.UUID
 data class ComposerDraftState(
     val itemId: String = UUID.randomUUID().toString(),
     val text: String = "",
+    val remark: String = "",
     val retention: RetentionPolicy = RetentionPolicy.HOURS_24,
     val retentionCustomized: Boolean = false,
     val useRawTextAsCopyTarget: Boolean = false,
@@ -87,6 +88,12 @@ class ComposerDraftViewModel(application: Application) : AndroidViewModel(applic
                 text = newText,
                 errorMessage = if (cur.imageImportFailed) cur.errorMessage else null
             )
+        }
+    }
+
+    fun updateRemark(newRemark: String) {
+        _state.update { cur ->
+            cur.copy(remark = newRemark)
         }
     }
 
@@ -195,6 +202,7 @@ class ComposerDraftViewModel(application: Application) : AndroidViewModel(applic
                 retention = cur.retention,
                 useRawTextAsCopyTarget = cur.useRawTextAsCopyTarget,
                 isEncrypted = isEncrypted,
+                remark = cur.remark,
                 stagedImageFile = cur.stagedImageFile
             )
             when (res) {

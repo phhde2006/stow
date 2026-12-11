@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -74,8 +75,12 @@ class StowAppWidgetProvider : AppWidgetProvider() {
                     if (targetIds.isEmpty()) return@launch
 
                     val now = System.currentTimeMillis()
-                    val repo = (appContext as? StowApplication)?.repository
-                    val snap = repo?.reconcileExpiredItems(now)
+                    val app = appContext as? StowApplication
+                    val archiveRetentionMillis = runCatching {
+                        app?.preferencesStore?.archiveRetentionFlow?.first()?.durationMillis
+                    }.getOrNull()
+                    val repo = app?.repository
+                    val snap = repo?.reconcileExpiredItems(now, archiveRetentionMillis)
                     val shortcutItem = snap?.let { s ->
                         val id = s.widgetShortcutItemId
                         s.items.firstOrNull {

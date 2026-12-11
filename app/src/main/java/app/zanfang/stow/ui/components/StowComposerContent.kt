@@ -75,6 +75,9 @@ fun StowComposerContent(
     onDismiss: () -> Unit,
     onSaveClick: () -> Unit,
     modifier: Modifier = Modifier,
+    remark: String = "",
+    onRemarkChange: (String) -> Unit = {},
+    existingRemarks: List<String> = emptyList(),
     saveEnabledOverride: Boolean? = null,
     retentionOptions: List<RetentionPolicy> = RetentionPolicy.entries
 ) {
@@ -305,6 +308,13 @@ fun StowComposerContent(
                     }
                 }
             }
+
+            // 备注（选填）+ 当前分区已有备注快捷标签
+            RemarkInputSection(
+                remark = remark,
+                onRemarkChange = onRemarkChange,
+                existingRemarks = existingRemarks
+            )
 
             // 保质期选择
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

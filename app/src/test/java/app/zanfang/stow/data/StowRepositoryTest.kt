@@ -277,4 +277,140 @@ class StowRepositoryTest {
         val remainingIds = repo.snapshot.value.items.map { it.id }
         assertEquals(listOf("normal-1"), remainingIds)
     }
+
+    @Test
+    fun remarkPersistence_updateAndBackwardCompatibleOldJson() = runBlocking {
+        val dir = tempFolder.newFolder("repo_remark")
+        val jsonFile = File(dir, "stow_items.json")
+        // 模拟旧版本（v1.0.4）不包含 remark 字段的 JSON 文件
+        jsonFile.writeText(
+            """{"schemaVersion":1,"widgetShortcutItemId":null,"items":[{"id":"legacy-1","kind":"NOTE","rawText":"旧条目","primaryValue":null,"secondaryHint":null,"imageFileName":null,"createdAt":1000,"updatedAt":1000,"retention":"KEEP","expiresAt":null,"isPinned":false,"status":"ACTIVE","archivedAt":null,"completedAt":null,"useRawTextAsCopyTarget":false,"isEncrypted":false}]}""",
+            Charsets.UTF_8
+        )
+
+        val repo = StowRepository(baseDir = dir, documentIO = TestDocumentIO(jsonFile))
+        val snap = repo.ensureInitialized(2_000L)
+        assertFalse(snap.isReadOnly)
+        assertEquals(1, snap.items.size)
+        assertNull(snap.items.single().remark)
+
+        // 新建带备注的条目（自动规整空白）
+        val addRes = repo.addItem(
+            itemId = "r-1",
+            rawText = "取件码：668899",
+            retention = RetentionPolicy.HOURS_24,
+            remark = "  快递  ",
+            nowMillis = 3_000L
+        ) as MutationResult.Success
+        assertEquals("快递", addRes.item!!.remark)
+
+        // 只改文本不改备注时保留原备注
+        val keepRemark = repo.updateItemText(
+            itemId = "r-1",
+            newRawText = "取件码：668899 菜鸟驿站",
+            useRawTextAsCopyTarget = false,
+            nowMillis = 4_000L
+        ) as MutationResult.Success
+        assertEquals("快递", keepRemark.item!!.remark)
+
+        // 同时修改备注并支持清空
+        val changeRemark = repo.updateItemText(
+            itemId = "r-1",
+            newRawText = "取件码：668899 菜鸟驿站",
+            useRawTextAsCopyTarget = false,
+            remark = "公司快递",
+            updateRemark = true,
+            nowMillis = 5_000L
+        ) as MutationResult.Success
+        assertEquals("公司快递", changeRemark.item!!.remark)
+
+        val clearRemark = repo.updateItemText(
+            itemId = "r-1",
+            newRawText = "取件码：668899 菜鸟驿站",
+            useRawTextAsCopyTarget = false,
+            remark = "   ",
+            updateRemark = true,
+            nowMillis = 6_000L
+        ) as MutationResult.Success
+        assertNull(clearRemark.item!!.remark)
+    }
+
+    @Test
+    fun archiveAutoPurge_deletesOnlyDueArchivedItemsAndAttachments_andHandlesWriteFailure() = runBlocking {
+        val dir = tempFolder.newFolder("repo_archive_purge")
+        val io = TestDocumentIO(File(dir, "stow_items.json"))
+        val repo = StowRepository(baseDir = dir, documentIO = io)
+        val stagingDir = File(dir, "staging").apply { mkdirs() }
+        val stagedImg = File(stagingDir, "old_img.jpg").apply { writeBytes(byteArrayOf(7, 8, 9, 10)) }
+
+        val t0 = 1_000_000L
+        val dayMs = 24L * 3600_000L
+        val purge7d = ArchiveRetentionPolicy.DAYS_7.durationMillis!!
+
+        repo.addItem(
+            itemId = "active-keep",
+            rawText = "正常待用条目",
+            retention = RetentionPolicy.KEEP,
+            nowMillis = t0
+        )
+        repo.addItem(
+            itemId = "vault-keep",
+            rawText = "加密区条目",
+            retention = RetentionPolicy.KEEP,
+            isEncrypted = true,
+            nowMillis = t0
+        )
+        repo.addItem(
+            itemId = "archived-img",
+            rawText = "要收走的带图条目",
+            retention = RetentionPolicy.HOURS_24,
+            stagedImageFile = stagedImg,
+            nowMillis = t0
+        )
+        repo.addItem(
+            itemId = "active-expire-later",
+            rawText = "1天后到期进入已收走",
+            retention = RetentionPolicy.HOURS_24,
+            nowMillis = t0
+        )
+
+        // t0 时手动收走 archived-img
+        repo.markCompleted("archived-img", nowMillis = t0 + 1_000L)
+        val imgFile = File(dir, "attachments/archived-img.jpg")
+        assertTrue(imgFile.exists())
+
+        // 1.5 天后：active-expire-later 到期转入 ARCHIVED，archived-img 还未满 7 天应保留
+        val t1 = t0 + dayMs + 12L * 3600_000L
+        val snap1 = repo.reconcileExpiredItems(nowMillis = t1, archiveRetentionMillis = purge7d)
+        assertEquals(4, snap1.items.size)
+        assertEquals(ItemStatus.ARCHIVED, snap1.items.first { it.id == "active-expire-later" }.status)
+        assertTrue(imgFile.exists())
+
+        // 选择“不自动删除”(null) 时，即使过 30 天也不清理
+        val snapNever = repo.reconcileExpiredItems(nowMillis = t0 + 30L * dayMs, archiveRetentionMillis = null)
+        assertEquals(4, snapNever.items.size)
+        assertTrue(imgFile.exists())
+
+        // 7 天 + 1 分钟后：archived-img 到期应清理；若写盘失败则保留条目和图片
+        val tPurge1 = t0 + purge7d + 60_000L
+        io.failNextWrite = true
+        val snapFail = repo.reconcileExpiredItems(nowMillis = tPurge1, archiveRetentionMillis = purge7d)
+        assertEquals(4, snapFail.items.size)
+        assertTrue(imgFile.exists())
+
+        // 写盘恢复后：archived-img 被彻底删除且图片附件已删，其余 3 条（含刚归档未满 7 天的 active-expire-later）保留
+        val snapPurged1 = repo.reconcileExpiredItems(nowMillis = tPurge1, archiveRetentionMillis = purge7d)
+        assertEquals(
+            setOf("active-keep", "vault-keep", "active-expire-later"),
+            snapPurged1.items.map { it.id }.toSet()
+        )
+        assertFalse(imgFile.exists())
+
+        // 再过 2 天（距 active-expire-later 归档满 7 天）：active-expire-later 也被彻底清理，只剩待用与加密区
+        val snapPurged2 = repo.reconcileExpiredItems(nowMillis = t1 + purge7d + 1_000L, archiveRetentionMillis = purge7d)
+        assertEquals(
+            setOf("active-keep", "vault-keep"),
+            snapPurged2.items.map { it.id }.toSet()
+        )
+    }
 }

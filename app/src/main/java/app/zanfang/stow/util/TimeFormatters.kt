@@ -26,6 +26,26 @@ object TimeFormatters {
         }
     }
 
+    fun formatArchivePurgeRemaining(purgeAt: Long?, nowMillis: Long): String {
+        if (purgeAt == null) return ""
+        val diff = purgeAt - nowMillis
+        if (diff <= 0L) return "即将自动清除"
+        val totalMinutes = (diff + 59_999L) / 60_000L
+        return when {
+            totalMinutes < 60L -> "${totalMinutes} 分钟后清除"
+            totalMinutes < 24L * 60L -> {
+                val hours = totalMinutes / 60L
+                val mins = totalMinutes % 60L
+                if (mins == 0L) "${hours} 小时后清除" else "${hours} 小时 ${mins} 分后清除"
+            }
+            else -> {
+                val days = totalMinutes / (24L * 60L)
+                val hours = (totalMinutes % (24L * 60L)) / 60L
+                if (hours == 0L) "${days} 天后清除" else "${days} 天 ${hours} 小时后清除"
+            }
+        }
+    }
+
     fun formatShortDateTime(timestampMillis: Long): String {
         val sdf = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
         return sdf.format(Date(timestampMillis))
