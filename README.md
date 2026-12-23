@@ -1,3 +1,5 @@
+> **提交归属说明**：关于近期提交作者归属显示错误的致歉与修正，请见[公开说明 Issue #1](https://github.com/phhde2006/stow/issues/1)。
+
 # 暂放 / Stow
 
 一个纯离线的 Android 临时收件箱（`app.zanfang.stow`，支持 Android 10 及以上机型）。
